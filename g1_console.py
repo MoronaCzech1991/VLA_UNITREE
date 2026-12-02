@@ -8,6 +8,9 @@ import mujoco as mj
 import numpy as np
 
 from box_colors import assign_colors, parse_color
+from box_layout import scatter_boxes
+from box_vision import WEIGHTS as BOX_WEIGHTS
+from box_vision import BoxSearch
 from command_policy import HELP, WEIGHTS, CommandPolicy
 from command_window import CommandWindow
 from g1_motor import MotorInterface
@@ -19,7 +22,7 @@ from g1_vla import (
     WholeBodyPolicy,
     proprio,
 )
-from head_camera import onboard_rgb
+from head_camera import onboard_rgb, onboard_rgbd
 from scenes.assembly_line import WHEEL_START, sample_wheel_xy
 from teacher import COLORS, DISPATCH_XY, HALF_BOX, INPUT_Z, OUTPUT_Z, reset
 from walking_delivery import STAND
@@ -72,8 +75,10 @@ def command_issue(task, color, payload, held_color, secured):
 def command_completed(motor, palette, task, color):
     """Report the observed result. Diagnostics never issue motor targets."""
     d = motor.data
-    if task in ("car", "bench"):
-        xy = motor.wheel.hub[:2] - [0, 0.70] if task == "car" else [0, 0]
+    if task == "bench":
+        return any(np.linalg.norm(d.qpos[:2] - xy[:2]) < 0.65 for xy in d.mocap_pos)
+    if task == "car":
+        xy = motor.wheel.hub[:2] - [0, 0.70]
         return np.linalg.norm(d.qpos[:2] - xy) < 0.22
     if task == "wheel_pick":
         return motor.wheel.carried and motor.wheel.pose[2] > WHEEL_START[2] + 0.04
@@ -132,6 +137,9 @@ def session(args, model, data, renderer, physics, viewer, rng):
                 policy.wheel_search = WheelSearch(
                     args.device, args.wheel_checkpoint or CHECKPOINT
                 )
+                policy.box_search = BoxSearch(
+                    args.device, args.box_checkpoint or BOX_WEIGHTS
+                )
                 loaded.put(
                     (
                         policy,
@@ -181,6 +189,7 @@ def session(args, model, data, renderer, physics, viewer, rng):
         )
 
         wheel_rng = np.random.default_rng(np.random.SeedSequence(args.seed).spawn(2)[1])
+        box_rng = np.random.default_rng(np.random.SeedSequence(args.seed).spawn(3)[2])
         camera_id = model.camera("g1_head_rgb").id
         fovy = float(model.cam_fovy[camera_id])
 
@@ -188,6 +197,7 @@ def session(args, model, data, renderer, physics, viewer, rng):
             if randomize:
                 reset(model, data, rng)
             data.joint("service_wheel_joint").qpos[:2] = sample_wheel_xy(wheel_rng)
+            scatter_boxes(model, data, box_rng)
             palette = assign_colors(model, palette_rng, args.box_colors)
             viewer.box_labels = palette
             swatches = [
@@ -218,11 +228,13 @@ def session(args, model, data, renderer, physics, viewer, rng):
                 if command and policy.motion_label in WHEEL_APPROACH
                 else None
             )
-            window.wheel_marker = (
+            window.target_marker = (
                 None
                 if pixel is None
                 else ((pixel[0] + 0.5) / WIDTH, (pixel[1] + 0.5) / HEIGHT)
             )
+            if command and policy.needs_box_depth:
+                window.target_marker = policy.box_search.pixel
             event = window.update(rgb)
             if event:
                 action, value = event
@@ -259,7 +271,7 @@ def session(args, model, data, renderer, physics, viewer, rng):
                         error = "The G1 fell. Use Reset scene to stand it back up."
                     if (
                         not error
-                        and task in ("car", "bench")
+                        and task == "car"
                         and command_completed(motor, palette, task, color)
                     ):
                         error = (
@@ -296,7 +308,12 @@ def session(args, model, data, renderer, physics, viewer, rng):
                                 "Holding position. Enter your next command."
                             )
             if not paused:
-                if (command and policy.needs_image) or (not command and frame % 5 == 0):
+                depth = None
+                if command and policy.needs_image and policy.needs_box_depth:
+                    rgb, depth = onboard_rgbd(renderer, data)
+                elif (command and policy.needs_image) or (
+                    not command and frame % 5 == 0
+                ):
                     rgb = onboard_rgb(renderer, data)
                 state, last = proprio(motor), motor.targets()
                 if command:
@@ -308,7 +325,13 @@ def session(args, model, data, renderer, physics, viewer, rng):
                     )
                     inference_start = time.monotonic()
                     targets = policy.action(
-                        rgb[2::5, 2::5], state, last, text, wheel_rgb=rgb, camera=camera
+                        rgb[2::5, 2::5],
+                        state,
+                        last,
+                        text,
+                        wheel_rgb=rgb,
+                        camera=camera,
+                        depth=depth,
                     )
                     viewer.policy_ms = (time.monotonic() - inference_start) * 1000
                     if viewer.stage != policy.stage_name:

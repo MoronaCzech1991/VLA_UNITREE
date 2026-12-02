@@ -3,12 +3,13 @@
 import re
 from functools import lru_cache
 
+import mujoco as mj
 import numpy as np
 from PIL import ImageColor
 
 from teacher import COLORS
 
-# Sample a readable neighborhood first, then vary the actual paint within it.
+# Name a continuously sampled paint using the nearest readable English swatch.
 # The command parser also accepts English color names outside this sampler.
 RANDOM_NAMES = (
     "red",
@@ -92,15 +93,32 @@ def assign_colors(model, rng, specified=None):
         names = tuple(map(color_name, specified))
         palette = np.stack([parse_color(s) for s in names])
     else:
-        while True:
-            names = tuple(str(s) for s in rng.choice(RANDOM_NAMES, 2, replace=False))
-            anchors = np.stack([parse_color(s) for s in names])
-            if np.linalg.norm(anchors[0] - anchors[1]) >= 0.38:
-                break
-        palette = np.clip(anchors + rng.uniform(-0.027, 0.027, (2, 3)), 0, 1)
+        anchors = np.stack([parse_color(name) for name in RANDOM_NAMES])
+        paints, labels = [], []
+        neutral = rng.random(2) < 0.14
+        while len(paints) < 2:
+            rgb = rng.random(3)
+            if neutral[len(paints)]:
+                rgb = np.clip(rng.uniform(0, 1) + rng.uniform(-0.035, 0.035, 3), 0, 1)
+            distances = np.linalg.norm(anchors - rgb, axis=1)
+            best = distances.argmin()
+            if distances[best] > 0.074 or any(
+                np.linalg.norm(rgb - prev) < 0.38 for prev in paints
+            ):
+                continue
+            paints.append(rgb)
+            labels.append(RANDOM_NAMES[best])
+        palette, names = paints, tuple(labels)
+    paint_boxes(model, palette)
+    return names
+
+
+def paint_boxes(model, palette):
     for name, rgb in zip(COLORS, palette, strict=True):
         model.geom_rgba[model.body(name).geomadr.item(), :3] = rgb
-    return names
+        lid_id = mj.mj_name2id(model, mj.mjtObj.mjOBJ_GEOM, f"lid_{name}")
+        if lid_id >= 0:
+            model.geom_rgba[lid_id, :3] = np.asarray(rgb) * 0.46
 
 
 @lru_cache(maxsize=128)
