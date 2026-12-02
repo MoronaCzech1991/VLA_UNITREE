@@ -153,6 +153,10 @@ class WholeBodyPolicy:
                 layer.eval().to(device)
             for name in ("dm", "ds", "am", "asc", "ym", "ys", "goals", "horizons"):
                 setattr(self, name, torch.as_tensor(w[name], device=device))
+            self.prior = torch.as_tensor(
+                w["prior"] if "prior" in w else np.zeros((self.n + 1, self.n), np.float32),
+                device=device,
+            )
             self.visual_choices = {}
             if "visual_pairs" in w:
                 for pair, row in zip(w["visual_pairs"], w["visual_weights"]):
@@ -191,7 +195,8 @@ class WholeBodyPolicy:
             lang = self.encoder.language(prompt)[0]
             x = ((torch.cat([z, lang]) - self.dm) / self.ds).clamp(-5, 5)
             previous = F.one_hot(torch.tensor(self.mode, device=self.device), self.n + 1)
-            self.mode = self.decision(torch.cat((x, 6 * previous))).argmax().item()
+            logits = self.decision(torch.cat((x, 6 * previous))) + self.prior[self.mode]
+            self.mode = logits.argmax().item()
             if self.mode in self.visual_choices:
                 # The movement family was selected by the VLA. Disambiguate its hand from live RGB.
                 choices, weights = self.visual_choices[self.mode]

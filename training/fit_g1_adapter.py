@@ -61,6 +61,14 @@ def visual_branches(data, codes):
     }
 
 
+def transition_bias(previous, following, classes):
+    """Estimate a smoothed next-movement prior from the same labeled demonstrations."""
+    counts = np.zeros((classes + 1, classes), np.float32)
+    np.add.at(counts, (previous, following), 1)
+    peak = counts.max(axis=1, keepdims=True)
+    return np.log((counts + 1.0) / (peak + 1.0)).clip(-5.0, 0.0)
+
+
 def train(root, output):
     torch.set_num_threads(3)
     torch.manual_seed(430)
@@ -181,6 +189,7 @@ def train(root, output):
         target,
         format=3,
         **visual_branches(data, codes),
+        prior=transition_bias(lastc, decy, nc),
         dm=dm,
         ds=ds,
         am=am,
