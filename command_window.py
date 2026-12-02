@@ -4,6 +4,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
+from box_colors import color_hex
 from command_language import ENGLISH_HINT, is_english_command
 
 
@@ -41,12 +42,12 @@ class CommandWindow:
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.entry.focus_set()
 
-    def show_colors(self, palette):
+    def show_colors(self, palette, rgb_values):
         for widget in self.colors.winfo_children():
             widget.destroy()
         ttk.Label(self.colors, text="Box colors").pack(side="left", padx=(0, 8))
-        for color in palette:
-            tk.Label(self.colors, text="  ", background=color).pack(side="left")
+        for color, rgb in zip(palette, rgb_values, strict=True):
+            tk.Label(self.colors, text="  ", background=color_hex(rgb)).pack(side="left")
             # These swatches describe scene materials; they are never fed to the policy.
             ttk.Button(self.colors, text=color, command=lambda c=color: self.copy_color(c)).pack(
                 side="left", padx=(3, 10)

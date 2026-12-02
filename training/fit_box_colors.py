@@ -44,8 +44,11 @@ def fit(args):
                     masks.append((seg[..., 0] == geom_ids[hands, None, None]) &
                                  (seg[..., 1] == mj.mjtObj.mjOBJ_GEOM))
                     for sample in range(8):
-                        assign_colors(model, rng)
-                        if sample >= 5:
+                        if sample < 3:
+                            assign_colors(model, rng)
+                        elif sample < 6:
+                            model.geom_rgba[geom_ids, :3] = rng.uniform(0, 1, (2, 3))
+                        else:
                             # Include saturated channels and achromatic materials in camera calibration.
                             palette = rng.choice([0., 0.5, 1.], (2, 3))
                             model.geom_rgba[geom_ids, :3] = palette
@@ -70,12 +73,27 @@ def fit(args):
         observed = observed.transpose(1, 0, 2).reshape(len(frames), -1)
         features = np.column_stack((observed, observed**2, np.ones(len(observed))))
         calibration.append(np.linalg.lstsq(features, np.asarray(targets)[:, side], rcond=0.0002)[0])
+    # Learn rendered shadow, side and top colors for each paint channel. This
+    # forward camera model can confirm a named shade on a partly visible box.
+    paint = np.asarray(targets)
+    segmented = np.repeat(np.asarray(masks).reshape(-1, 2, frames.shape[1]), 8, axis=0)
+    knots = np.linspace(0, 1, 33)
+    appearances = np.empty((2, len(knots), 4, 3), dtype=np.float32)
+    for side in range(2):
+        visible = segmented[:, side].any(axis=1)
+        levels = np.stack([np.quantile(frame[mask], [0.15, 0.4, 0.7, 0.90], axis=0)
+                           for frame, mask in zip(frames[visible], segmented[visible, side])])
+        for channel in range(3):
+            values = paint[visible, side, channel]
+            for k, knot in enumerate(knots):
+                nearby = np.argsort(np.abs(values - knot))[:16]
+                appearances[side, k, :, channel] = np.median(levels[nearby, :, channel], axis=0)
     with np.load(args.checkpoint, allow_pickle=False) as archive:
         weights = dict(archive)
     if weights.get("format", 0) < 3:
         raise ValueError("Train the G1 motor adapter before fitting the camera colors.")
     weights.update(format=4, color_pixels=supports.astype(np.int64),
-                   color_calibration=np.asarray(calibration, np.float32))
+                   color_calibration=np.asarray(calibration, np.float32), color_appearance=appearances)
     args.output.parent.mkdir(exist_ok=True, parents=True)
     with args.output.open("wb") as file:
         np.savez_compressed(file, **weights)

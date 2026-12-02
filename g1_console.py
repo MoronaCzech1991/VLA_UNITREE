@@ -12,7 +12,7 @@ from command_window import CommandWindow
 from g1_motor import MotorInterface
 from g1_vla import BASE_ID, PROCESSOR_ID, Encoder, WholeBodyPolicy, proprio
 from head_camera import onboard_rgb
-from teacher import DISPATCH_XY, HALF_BOX, OUTPUT_Z, reset
+from teacher import COLORS, DISPATCH_XY, HALF_BOX, OUTPUT_Z, reset
 from walking_delivery import STAND
 
 
@@ -91,7 +91,8 @@ def session(args, model, data, renderer, physics, viewer, rng):
                 reset(model, data, rng)
             palette = assign_colors(model, palette_rng, args.box_colors)
             viewer.box_labels = palette
-            window.show_colors(palette)
+            swatches = [model.geom_rgba[model.body(name).geomadr.item(), :3] for name in COLORS]
+            window.show_colors(palette, swatches)
             motor = start_robot(model, data, physics, policy)
             viewer.episode += 1
             viewer.instruction = ""

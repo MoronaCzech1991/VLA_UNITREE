@@ -29,7 +29,7 @@ env -u LIBGL_ALWAYS_SOFTWARE MUJOCO_GL=egl GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAU
   --assets ~/mujoco-demo/mujoco_menagerie/unitree_g1
 ```
 
-Each launch and **Reset scene** samples two new 24-bit RGB colors and swaps the workbench positions at random. The buttons below the camera copy the displayed hex codes. For example, if one button shows `#267C94`, type **“Pick up the #267C94 box.”** You can also use a CSS color name, including spaced names such as **“light sky blue”**, or an RGB value such as `rgb(38,124,148)`. The camera must see a distinguishable match on the pickup benches. If it cannot, the robot reports that before grasping. The color buttons describe the scene for the operator. They supply no object identity or location to the policy.
+Each launch and **Reset scene** gives the boxes two distinguishable random shades and randomizes their bench positions. The buttons under the head camera show the names in English. If a button says **turquoise**, type **“Pick up the turquoise box.”** Click the button to copy its name. You can also use multiword names such as **sky blue** or **mint green**. The camera must see a clear match before the G1 attempts a grasp.
 
 To compare instructions in exactly the same scene, add `--box-colors blue red --seed 42` to the launch command. Try **“Pick up the blue box.”**, then relaunch with the same options and try **“Pick up the red box.”** Changing the seed varies the placements. **“Deliver the red box only.”**, **“Deliver the red box, then fit the wheel on the white car.”** and **“Walk to the white car.”** are examples of the other supported tasks. Use **Pause** to freeze the simulation. Submitting a new command in a partially completed scene is experimental.
 
@@ -56,7 +56,7 @@ The script opens the GUI while collecting simulated demonstrations and fitting t
 1. Record six seeds of whole-body joint targets, robot states and onboard RGB. The offline expert demonstrates an assembly and a car approach for each seed. The lift and delivery portions also supply shorter task examples.
 2. Embed the English instructions and camera frames with frozen SmolVLA weights.
 3. Fit the G1 movement decision, steering and motor outputs from those examples. The arm and hand targets come from the simulated expert. Unitree supplies the pretrained leg controller.
-4. Fit the visual pickup head using 640 randomized RGB frames over 20 additional simulated placements. Only training uses object masks as labels. At runtime the color head reads the image from the G1 camera.
+4. Fit the visual pickup head using 640 randomized RGB frames over 20 additional simulated placements. Only training uses object masks as labels. At runtime the color head reads the image from the G1 camera. When the paint estimate is uncertain, it checks the observed pixels against lit and shaded samples learned in this workcell.
 
 The bundled policy is ready to run. To use your own trained checkpoint, append `--checkpoint runs/g1-color-training/control.npz` to the launch command. To measure it on held-out placements with the GUI open, run:
 
@@ -66,13 +66,19 @@ python -m training.evaluate_colors --device cuda:0 \
   --checkpoint runs/g1-color-training/control.npz
 ```
 
-The evaluation repeats the same placements with different English instructions, tests black, white and random colors, and requests an absent color. A pickup passes only if the requested box rises over 2 cm, the other box moves less than 1 cm, the G1 stays upright and the target remains in the hand when the policy stops.
+The evaluation repeats the same placements with different English instructions, tests black, white, multiword names and randomly sampled shades, and requests an absent color. A pickup passes only if the requested box rises over 2 cm, the other box moves less than 1 cm, the G1 stays upright and the target remains in the hand when the policy stops.
 
-The published checkpoint passed all nine pickup checks in native CPU MuJoCo, including swapped placements and the absent-color case. The requested box rose 4.5–5.4 cm on successful lifts. A separate command entered in the GUI delivered the requested `#267C94` box and secured the wheel on the white car.
+In the detailed assembly hall, the bundled checkpoint passed 12 of 12 trials with the native viewer open on CPU. It lifted the requested box in ten runs (4.2–5.6 cm) and left both boxes at rest in two runs where the requested color was absent. One pair of trials asked for brown from the same camera placement with a brown box present and then with a red box in its place.
+
+In a separate GUI run, the instruction **“Deliver the turquoise box, then fit the wheel on the white car.”** sent the turquoise box to dispatch and secured the wheel at station 04. The coral box stayed on its pickup bench.
 
 ## Automotive assembly hall
 
 The G1 delivers a blue parts box, then installs a wheel on the white car at station 04 of a six-bay assembly line in a 40 m × 18 m hall. The bays include body shells on carriers, wheel-fit and trim stations, overhead inspection lights, suspended air tools, parts carts and a marked logistics aisle.
+
+The wheel at floor level has a grooved tire and split-spoke alloy rim. At station 04 the exposed rotor, caliper and five studs show where it fits. The finished cars have curved body panels, tinted glass, projector headlights and visible dashboard details. Select the **wheel_staging**, **wheel_fit_view** or **trim_inspection** camera in the native viewer to inspect them up close. The G1 continues to see through its head camera while you change views.
+
+![The loose wheel at the pickup station, the exposed brake on the white car and the finished trim on the next vehicle](docs/images/assembly-details.jpg)
 
 ![Installed wheel on the aisle-facing front hub of the white car with live MuJoCo telemetry](docs/images/wheel-installed.jpg)
 

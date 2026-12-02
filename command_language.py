@@ -7,7 +7,7 @@ from training.prompts import EXAMPLES
 
 ENGLISH_HINT = 'Enter a command in English, for example "Walk to the white car."'
 # Single words and very short phrases can have no language-identifying n-grams.
-EXAMPLE_WORDS = frozenset(
+EXAMPLE_WORDS = {"target"} | frozenset(
     token
     for commands in EXAMPLES.values()
     for command in commands
@@ -19,7 +19,9 @@ EXAMPLE_WORDS = frozenset(
 def is_english_command(command):
     from py3langid import rank
 
-    text = command.casefold().strip()
+    from box_colors import box_request
+
+    text, _ = box_request(command.casefold().strip())
     tokens = re.findall(r"[^\W\d_]+", text)
     if not tokens:
         return False

@@ -159,6 +159,7 @@ class WholeBodyPolicy:
                 device=device,
             )
             self.drive = torch.as_tensor(w["drive"], device=device) if "drive" in w else None
+            self.color_appearance = self.tensor(w["color_appearance"]) if "color_appearance" in w else None
             self.color_camera = None
             if w["format"].item() == 4:
                 self.color_camera = (
@@ -174,6 +175,25 @@ class WholeBodyPolicy:
         self.legs = torch.jit.load(str(WEIGHTS), map_location=device).eval()
         self.stand = torch.as_tensor(STAND, dtype=torch.float32, device=device)
         self.reset()
+
+    def match_rendered_color(self, pixels, query):
+        """Compare learned lit and shaded appearances with both live camera regions."""
+        if self.color_appearance is None:
+            return None
+        table = self.color_appearance
+        coord = query * (table.shape[1] - 1)
+        lo = coord.long().clamp(max=table.shape[1] - 2)
+        channels = torch.arange(3, device=query.device)
+        low = table[:, lo, :, channels].permute(1, 2, 0)
+        high = table[:, lo + 1, :, channels].permute(1, 2, 0)
+        shades = torch.lerp(low, high, coord - lo)
+        errors = (pixels[:, :, None, :] - shades[:, None, :, :]).norm(dim=-1).amin(dim=2)
+        # Require a patch on one bench and a clear lead over the other bench.
+        votes = (errors <= 0.065).float().mean(dim=1)
+        best = int(votes.argmax().item())
+        if votes[best] >= 0.22 and votes[best] - votes[1 - best] >= 0.17:
+            return best
+        return None
 
     def tensor(self, x):
         return torch.as_tensor(x, dtype=torch.float32, device=self.device)
@@ -216,7 +236,7 @@ class WholeBodyPolicy:
                 choices, weights = self.visual_choices[self.mode]
                 if self.color_camera:
                     if color is None:
-                        self.stop_reason = "Specify the box color in English or as #RRGGBB"
+                        self.stop_reason = "Use an English color name, for example: Pick up the sky blue box."
                         return None
                     support, calibration = self.color_camera
                     pixels = self.tensor(rgb.copy()).reshape(-1, 3) / 255.0
@@ -225,11 +245,14 @@ class WholeBodyPolicy:
                     features = torch.cat((pooled, pooled.square(), torch.ones_like(pooled[:, :1])), 1)
                     # Compare the requested RGB against colors estimated from the current head image.
                     estimates = torch.einsum("ai,aic->ac", features, calibration).clamp(0, 1)
-                    distances = (estimates - self.tensor(color)).norm(dim=1)
+                    query = self.tensor(color)
+                    distances = (estimates - query).norm(dim=1)
                     nearest = int(distances.argmin().item())
                     if distances[nearest] > 0.19 or abs(distances[0] - distances[1]) < 0.045:
-                        self.stop_reason = "No clear match for that box color in the head camera"
-                        return None
+                        nearest = self.match_rendered_color(pixels[support], query)
+                        if nearest is None:
+                            self.stop_reason = "No clear match for that box color in the head camera"
+                            return None
                     self.mode = choices[nearest]
                 else:
                     score = weights[:-1] @ self.visual[-6:] + weights[-1]

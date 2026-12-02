@@ -93,6 +93,7 @@ def build(assets, scene="workstation", *, physics_only=False, walking=False):
     if not physics_only:
         add(world, "camera", name="producao", pos=[0.36, 0, 2.2],
             xyaxes=[0, 1, 0, -1, 0, 0], fovy=40)
+    bench_meshes = {}
     for y, z, color, width in [
         (-0.28, INPUT_Z, [0.34, 0.37, 0.4, 1], 0.105),
         (0.28, INPUT_Z, [0.34, 0.37, 0.4, 1], 0.105),
@@ -110,6 +111,13 @@ def build(assets, scene="workstation", *, physics_only=False, walking=False):
                     size=[0.015, 0.015, z / 2 - 0.025], rgba=[0.31, 0.34, 0.37, 1])
         add(world, "geom", type="box", pos=[x, y, z * 0.31],
             size=[0.122, width * 0.88, 0.012], rgba=[0.26, 0.28, 0.30, 1])
+        if scene == "assembly-line" and not physics_only:
+            from scenes.assembly_line import bench_trim
+            mesh_name = "bench_trim_" + ("output" if z == OUTPUT_Z else "input")
+            if mesh_name not in bench_meshes:
+                bench_meshes[mesh_name] = bench_trim(z, width)
+                bench_meshes[mesh_name].register(root.find("asset"), mesh_name)
+            bench_meshes[mesh_name].place(world, mesh_name, (x, y, 0))
     for color, rgba in zip(COLORS, ([0.03, 0.23, 0.95, 1], [0.73, 0.31, 0.10, 1])):
         body = add(world, "body", name=color, pos=[0.35, 0, INPUT_Z + HALF_BOX[2]])
         add(body, "freejoint", name=f"caixa_{color}")

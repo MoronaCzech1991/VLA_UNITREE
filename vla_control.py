@@ -247,7 +247,7 @@ def main():
     parser.add_argument("--steps", type=int, default=None)
     parser.add_argument("--seed", type=int, help="Reproduce a scene; prompt mode randomizes each launch by default.")
     parser.add_argument("--box-colors", nargs=2, metavar=("COLOR_A", "COLOR_B"),
-                        help="Set two box colors in prompt mode (CSS names or #RRGGBB). Default: random on reset.")
+                        help="Set two box colors in prompt mode (English names, for example turquoise and coral). Default: random on reset.")
     parser.add_argument("--instruction", help="Initial English command. Leave empty to type in the prompt window.")
     parser.add_argument("--base-model", type=Path, help="Local copy of the SmolVLA base snapshot")
     parser.add_argument("--processor", type=Path, help="Local SmolVLM processor and config directory")
@@ -260,8 +260,10 @@ def main():
         from box_colors import parse_color
         try:
             values = [parse_color(c) for c in args.box_colors]
-            if args.mode != "prompt" or any(c.shape != (3,) for c in values):
-                parser.error("--box-colors requires prompt mode and two opaque colors.")
+            if args.mode != "prompt":
+                parser.error("--box-colors requires prompt mode.")
+            if np.linalg.norm(values[0] - values[1]) < 0.30:
+                parser.error("Choose two visibly different box colors, for example turquoise and coral.")
         except ValueError as exc:
             parser.error(str(exc))
     if args.mode != "prompt" and args.seed is None:

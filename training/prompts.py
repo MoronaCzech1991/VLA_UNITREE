@@ -9,7 +9,7 @@ EXAMPLES = {
         "Place the blue box at dispatch and install the wheel.",
         "Deliver the box and mount the wheel on the white car.",
         "Deliver the blue box and install the wheel on the white car.",
-        "Take the #267C94 box to the output bench, then mount the wheel on the car.",
+        "Take the turquoise box to the output bench, then mount the wheel on the car.",
     ),
     "deliver": (
         BOX_TASK,
