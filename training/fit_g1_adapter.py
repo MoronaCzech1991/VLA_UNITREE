@@ -31,6 +31,36 @@ def load(p):
     return z, act, trial["goal"], labels, bound, end
 
 
+def visual_branches(data, codes):
+    """Learn a balanced image classifier when the same precursor leads to either hand."""
+    branches = {}
+    for _, (z, _, _, labels, bounds, _) in data:
+        for j, name in enumerate(labels):
+            if (
+                j and name.endswith(("L", "R"))
+                and all(name[:-1] + side in codes for side in ("L", "R"))
+            ):
+                hand = int(name.endswith("R"))
+                samples = branches.setdefault((labels[j - 1], name[:-1]), [[], []])
+                # Six color-moment features from the robot camera immediately before the decision.
+                samples[hand].extend(z[bounds[j] - 25 : bounds[j] + 1 : 5, -37:-31])
+    pair, weights = [], []
+    for (_, name), (left, right) in branches.items():
+        if not left or not right:
+            continue
+        x = np.concatenate((left, right))
+        x = np.column_stack((x, np.ones(len(x))))
+        y = np.repeat([-1.0, 1.0], [len(left), len(right)])
+        w = np.repeat([1 / len(left), 1 / len(right)], [len(left), len(right)])
+        fit = np.linalg.solve((x.T * w) @ x + 0.02 * np.eye(x.shape[1]), x.T @ (w * y))
+        pair.append([codes.index(name + "L"), codes.index(name + "R")])
+        weights.append(fit)
+    return {
+        "visual_pairs": np.asarray(pair, np.int64).reshape(-1, 2),
+        "visual_weights": np.asarray(weights, np.float32).reshape(-1, 7),
+    }
+
+
 def train(root, output):
     torch.set_num_threads(3)
     torch.manual_seed(430)
@@ -149,7 +179,8 @@ def train(root, output):
     target.parent.mkdir(exist_ok=True, parents=True)
     np.savez_compressed(
         target,
-        format=2,
+        format=3,
+        **visual_branches(data, codes),
         dm=dm,
         ds=ds,
         am=am,

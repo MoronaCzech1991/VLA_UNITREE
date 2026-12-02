@@ -47,6 +47,8 @@ class MotorInterface:
         self.wheel = WheelFitting(model, data, self.hands)
         self.held = {}
         self.boxes = boxes(model)
+        orange = self.boxes["marrom"]
+        self.orange_start = data.qpos[orange : orange + 3].copy()
         self.vel = {s: model.joint("caixa_" + s).dofadr.item() for s in self.boxes}
 
     def grips(self):

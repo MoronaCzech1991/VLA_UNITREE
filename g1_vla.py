@@ -132,7 +132,7 @@ class WholeBodyPolicy:
     def __init__(self, device, encoder, adapter=None):
         self.encoder, self.device = encoder, device
         with np.load(adapter or ADAPTER, allow_pickle=False) as w:
-            if w["format"].item() != 2:
+            if w["format"].item() not in (2, 3):
                 raise ValueError("Incompatible whole-body motor weights")
             self.n = len(w["goals"])
             self.decision = nn.Sequential(
@@ -153,6 +153,12 @@ class WholeBodyPolicy:
                 layer.eval().to(device)
             for name in ("dm", "ds", "am", "asc", "ym", "ys", "goals", "horizons"):
                 setattr(self, name, torch.as_tensor(w[name], device=device))
+            self.visual_choices = {}
+            if "visual_pairs" in w:
+                for pair, row in zip(w["visual_pairs"], w["visual_weights"]):
+                    choice = (tuple(map(int, pair)), torch.as_tensor(row, device=device))
+                    for index in pair:
+                        self.visual_choices[int(index)] = choice
         self.legs = torch.jit.load(str(WEIGHTS), map_location=device).eval()
         self.stand = torch.as_tensor(STAND, dtype=torch.float32, device=device)
         self.reset()
@@ -186,6 +192,11 @@ class WholeBodyPolicy:
             x = ((torch.cat([z, lang]) - self.dm) / self.ds).clamp(-5, 5)
             previous = F.one_hot(torch.tensor(self.mode, device=self.device), self.n + 1)
             self.mode = self.decision(torch.cat((x, 6 * previous))).argmax().item()
+            if self.mode in self.visual_choices:
+                # The movement family was selected by the VLA. Disambiguate its hand from live RGB.
+                choices, weights = self.visual_choices[self.mode]
+                score = weights[:-1] @ self.visual[-6:] + weights[-1]
+                self.mode = choices[int((score > 0).item())]
             if self.mode == self.n - 1:
                 return None
             self.t = 0

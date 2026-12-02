@@ -29,7 +29,10 @@ def outcome(motor):
         if data.eq_active[motor.wheel.fastener]
         else ("in hands" if motor.wheel.carried else "unsecured")
     )
-    return f"Blue box {box} · Wheel {wheel}"
+    address = motor.boxes["marrom"]
+    orange_moved = np.linalg.norm(data.qpos[address : address + 3] - motor.orange_start) > 0.04
+    orange = "moved" if orange_moved else "at pickup"
+    return f"Blue box {box} · Wheel {wheel} · Orange box {orange}"
 
 
 def session(args, model, data, renderer, physics, viewer, rng):
@@ -72,8 +75,9 @@ def session(args, model, data, renderer, physics, viewer, rng):
             f"SmolVLA encoders + G1 motor adapter on {args.device}; camera: g1_head_rgb", flush=True
         )
 
-        def new_world():
-            reset(model, data, rng)
+        def new_world(randomize=True):
+            if randomize:
+                reset(model, data, rng)
             physics.reset_episode()
             motor = MotorInterface(model, data)
             data.qpos[0] = -1.55
@@ -85,7 +89,7 @@ def session(args, model, data, renderer, physics, viewer, rng):
             viewer.instruction = ""
             return motor
 
-        motor = new_world()
+        motor = new_world(randomize=False)
         prompt = None
         viewer.stage = "Ready"
         window.status.set("Ready. Type a command and click Execute.")
