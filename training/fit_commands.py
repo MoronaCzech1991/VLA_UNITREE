@@ -71,6 +71,7 @@ def train(args):
                 ("pick", 0, ids[:4]),
                 ("deliver", 0, ids[:12]),
                 ("full", 0, ids),
+                ("wheel_find", 0, ids[start_wheel : start_wheel + 1]),
                 ("wheel_pick", 0, ids[start_wheel:wheel_lift]),
                 ("wheel_fit", 0, ids[start_wheel:]),
                 ("wheel_fit", 3, ids[wheel_lift:]),

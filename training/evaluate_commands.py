@@ -16,6 +16,8 @@ TRIALS = [
     ("Take the blue box to dispatch, then fit the wheel on the white SUV.", "full"),
     ("Walk over to the white SUV.", "car"),
     ("Please go over to the pickup bench.", "bench"),
+    ("Please locate the loose tire.", "wheel_find"),
+    ("Find the tire and pick it up.", "wheel_pick"),
     ("Can you lift the loose tire?", "wheel_pick"),
     ("Attach this tire to the front axle.", "wheel_fit"),
     ("Wait here please.", "wait"),
