@@ -725,11 +725,6 @@ def vehicle(trimmed):
                 p.bar("rubber", a, b, 0.015, 0.013)
         for a, b in itertools.pairwise(outline + [outline[0]]):
             p.bar("alloy", glasspoint(*a, 0.016), glasspoint(*b, 0.016), 0.016, 0.016)
-        for a, b, width in [
-            ((1.10, 1.075), (0.52, 1.603), 0.078),
-            ((-2.22, 1.09), (-1.95, 1.586), 0.12),
-        ]:
-            p.bar("paint", glasspoint(*a, -0.010), glasspoint(*b, -0.010), width, 0.073)
         for x in (-1.40, -0.31, 0.91):
             w, h = shape(x)
             points = [
@@ -850,67 +845,74 @@ def vehicle(trimmed):
             0.053,
             0.066,
         )
-    # Curved panoramic windshield and rear glass wrap into the D-pillars.
-    for front in (True, False):
-        rows = []
-        for t in np.linspace(0, 1, 13):
-            w = (1 - t) * (0.874 if front else 0.819) + t * (0.704 if front else 0.667)
-            z = (1 - t) * (1.071 if front else 1.09) + t * (1.615 if front else 1.583)
-            x = (1 - t) * (1.109 if front else -2.332) + t * (
-                0.506 if front else -2.077
-            )
-            rows.append(
-                [
-                    (
-                        x + (0.043 if front else -0.046) * (1 - f * f),
-                        f * w,
-                        z + 0.025 * (1 - f * f),
-                    )
-                    for f in np.linspace(-1, 1, 23)
-                ]
-            )
-        p.smooth_strip("glazing", rows if front else rows[::-1])
-        for row in (rows[0], rows[-1]):
-            for a, b in itertools.pairwise(row):
-                p.bar("rubber", a, b, 0.020, sides=6)
-    # Form the roof with a rolled edge over the gutters, and a flush dark sunroof.
-    profiles = [
-        (-2.10, 0.66, 1.595),
-        (-1.97, 0.706, 1.640),
-        (-1.75, 0.739, 1.665),
-        (-1.36, 0.750, 1.675),
-        (-0.60, 0.752, 1.681),
-        (-0.04, 0.744, 1.674),
-        (0.29, 0.726, 1.654),
-        (0.51, 0.705, 1.617),
-    ]
+    # Glazing and painted stampings share boundary vertices at both roof headers.
+    profiles = np.array([
+        (-2.077, 0.667, 1.583), (-1.97, 0.706, 1.640), (-1.75, 0.739, 1.665),
+        (-1.36, 0.750, 1.675), (-0.60, 0.752, 1.681), (-0.04, 0.744, 1.674),
+        (0.29, 0.726, 1.654), (0.506, 0.704, 1.615),
+    ])
+    across = np.linspace(-1, 1, 25)
 
     def roof_at(x, f):
-        px, pw, pz = np.array(profiles).T
-        return (x, f * np.interp(x, px, pw), np.interp(x, px, pz) + 0.042 * (1 - f * f))
+        px, pw, pz = profiles.T
+        bow = np.interp(x, px, [-.046, -.020, 0, 0, 0, 0, .016, .043])
+        crown = np.interp(x, px, [.025, .038, .042, .042, .042, .042, .038, .025])
+        return (x + bow * (1-f*f), f * np.interp(x, px, pw), np.interp(x, px, pz) + crown*(1-f*f))
 
-    rows = [[roof_at(x, f) for f in np.linspace(1, -1, 27)] for x, _, _ in profiles]
-    p.smooth_strip("paint", rows)
-    for side in (-1, 1):
-        for a, b in itertools.pairwise(profiles):
-            p.bar(
-                "rubber",
-                roof_at(a[0], side * 0.99),
-                roof_at(b[0], side * 0.99),
-                0.014,
-                0.016,
-            )
-    panel = []
-    for t in np.linspace(0, 1, 29):
-        x = -1.52 + 1.66 * t
-        width = 0.70 + 0.047 * min(1, t * 12, (1 - t) * 12)
-        panel.append(
-            [
-                (a, b, c + 0.004)
-                for a, b, c in (roof_at(x, f) for f in np.linspace(width, -width, 23))
-            ]
-        )
-    p.smooth_strip("panoramic", panel)
+    def pane(front, t, f):
+        lower = np.array((1.109,.874,1.071) if front else (-2.332,.819,1.09))
+        upper = profiles[-1 if front else 0]
+        x,w,z = lower*(1-t) + upper*t
+        return (x+(.043 if front else -.046)*(1-f*f), w*f,z+.025*(1-f*f))
+
+    def trim_rows(mat, rows, outward):
+        rows = np.asarray(rows)
+        normal = np.cross(rows[0,1]-rows[0,0], rows[-1,0]-rows[0,0])
+        p.smooth_strip(mat, rows if normal @ outward >= 0 else rows[:,::-1])
+
+    for front in (True, False):
+        rows = [[pane(front,t,f) for f in across] for t in np.linspace(0,1,15)]
+        trim_rows("glazing",rows,(1 if front else -1,0,1))
+        for row in (rows[0],rows[-1]):
+            for a,b in itertools.pairwise(row):
+                p.bar("rubber",a,b,.012,sides=6)
+    xs = np.unique(np.r_[profiles[:,0],-1.89,-1.68,.34])
+    p.smooth_strip("paint",[[roof_at(x,f) for f in across[::-1]] for x in xs])
+    for side in (-1,1):
+        for front in (True,False):
+            # The A- and D-pillars fill the complete gap from the side light
+            # to the curved windscreen/backlight, including the upper corners.
+            outline = ([(1.05,1.09),(.51,1.595)] if front else
+                       [(-1.83,1.102),(-2.06,1.174),(-2.09,1.30),(-1.89,1.57)])
+            lo,hi = outline[0][1],outline[-1][1]
+            rows=[]
+            for x,z in outline:
+                edge = np.array(pane(front,(z-lo)/(hi-lo),side))
+                rail = np.array(glasspoint(x,z,-.002,side))
+                mid=(edge+rail)*.5
+                mid[1]+=side*(.004 if front else .018)
+                rows.append([edge,mid,rail])
+            trim_rows("paint",rows,(0,side,0))
+            # Finish the D-pillar at the gutter instead of leaving open space behind the chrome.
+            end=roof_at(outline[-1][0],side)
+            corner=[*rows[-1],end]
+            if np.linalg.norm(np.array(end)-rows[-1][0])>.005:
+                if side<0: corner=corner[::-1]
+                p.face("paint",corner)
+        top=[(-1.89,1.57),(-1.68,1.629),(.34,1.630),(.51,1.595)]
+        edge_x=np.unique(np.r_[[v[0] for v in top],xs[(xs>-1.89)&(xs<.506)]])
+        rows=[[glasspoint(x,np.interp(x,*np.array(top).T),-.002,side),
+               roof_at(min(x,.506),side)] for x in edge_x]
+        trim_rows("paint",rows,(0,side,0))
+        for a,b in itertools.pairwise(xs):
+            p.bar("rubber",roof_at(a,side*.985),roof_at(b,side*.985),.010,sides=6)
+    panel=[]
+    for t in np.linspace(0,1,29):
+        x=-1.52+1.66*t
+        width=.70+.047*min(1,t*12,(1-t)*12)
+        panel.append([(a,b,c+.004) for a,b,c in
+                      (roof_at(x,f) for f in np.linspace(width,-width,23))])
+    p.smooth_strip("panoramic",panel)
     # Interior parts remain visible through the laminated windshield.
     p.box("graphite", (-0.56, 0, 0.605), (3.1, 1.65, 0.08))
     p.box("graphite", (0.73, 0, 1.022), (0.32, 1.59, 0.135))
@@ -1000,15 +1002,14 @@ def vehicle(trimmed):
             ]
         ):
             p.bar("graphite", a, b, 0.010, 0.009)
-        p.bar(
-            "paint",
-            (-2.15, side * 0.657, 1.581),
-            (-1.925, side * 0.724, 1.636),
-            0.056,
-            0.036,
-        )
-    p.bar("graphite", (-2.145, -0.661, 1.588), (-2.145, 0.661, 1.588), 0.090, 0.035)
-    p.bar("red", (-2.186, -0.233, 1.586), (-2.186, 0.233, 1.586), 0.011, 0.013)
+    # Molded rear spoiler attaches along its entire leading edge.
+    spoiler=[]
+    for f in across[::-1]:
+        lead=np.asarray(roof_at(-1.99,f))
+        lip=np.asarray(roof_at(-2.077,f))+[-.072,0,.012]
+        spoiler.append([lead,lip,lip-[0,0,.021],lead-[0,0,.018]])
+    p.loft("paint",spoiler)
+    p.bar("red", (-2.18,-.23,1.611),(-2.18,.23,1.611),.012,.013)
     p.box("rubber", (-2.366, 0, 0.378), (0.077, 1.63, 0.151))
     p.box("alloy", (-2.401, 0, 0.322), (0.026, 1.55, 0.026))
     p.box("graphite", (-2.395, 0, 0.764), (0.018, 0.445, 0.130))

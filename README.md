@@ -1,5 +1,9 @@
 # Unitree G1 simulation and vision-language-action experiments
 
+The factory simulation uses a Volkswagen livery on the Unitree G1 model. A blue and silver VW badge sits above the chest lettering, and the back carries the Volkswagen wordmark.
+
+![Front and back of the simulated G1, showing the Volkswagen chest badge and wordmarks, rendered in the assembly hall](docs/images/volkswagen-g1.jpg)
+
 ## Give the simulated G1 a command
 
 Start the native MuJoCo viewer and its **VLA commands** window. Type a request in English or choose an example from the editable command field. Press **Enter** or click **Execute**. The second window shows the RGB image from the camera mounted on the G1 head. Both MuJoCo side panels and the telemetry overlay stay visible. The spectator camera can be moved independently. [Robot command list](#robot-commands)

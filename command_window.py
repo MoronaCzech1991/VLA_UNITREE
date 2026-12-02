@@ -11,7 +11,7 @@ from command_language import ENGLISH_HINT, is_english_command
 class CommandWindow:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("Unitree G1 • VLA commands")
+        self.root.title("Volkswagen G1 • VLA commands")
         self.root.geometry("480x525")
         self.root.minsize(385, 505)
         self.closed = False

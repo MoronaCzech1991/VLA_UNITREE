@@ -50,6 +50,9 @@ def add_workstation_decor(world):
 
 def build(assets, scene="workstation", *, physics_only=False, walking=False):
     root = ET.parse(assets / "g1_with_hands.xml").getroot()
+    from scenes.robot_branding import apply_branding
+
+    apply_branding(root, physics_only)
     compiler = root.find("compiler")
     compiler.set("meshdir", str((assets / compiler.get("meshdir", "assets")).resolve()))
     if physics_only:
