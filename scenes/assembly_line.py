@@ -182,6 +182,51 @@ def wheel(part, x, side):
     part.bar("aluminum", (x, front, 0.35), (x, front + side * 0.023, 0.35), 0.112, sides=12)
 
 
+# Station 04, forward axle, operator-facing side of the white body shell.
+WHEEL_HUB = np.array([BAYS[3] + 1.36, LINE_Y - 0.814, 0.42 + 0.35])
+WHEEL_START = np.array([-2.05, -0.91, 0.34])
+
+
+def add_service_wheel(root, physics_only):
+    world = root.find("worldbody")
+    body = element(world, "body", name="service_wheel", pos=WHEEL_START)
+    element(body, "freejoint", name="service_wheel_joint")
+    # Keep the physical wheel identical in the render and CUDA models.
+    element(body, "inertial", pos=[0, 0, 0], mass=12, diaginertia=[0.38, 0.68, 0.38])
+    element(
+        body,
+        "geom",
+        name="tire_contact",
+        type="cylinder",
+        size=[0.34, 0.114],
+        quat=[0.70710678, 0.70710678, 0, 0],
+        group=3,
+        friction=[1, 0.005, 0.001],
+    )
+    if not physics_only:
+        tire = Part()
+        wheel(tire, 0, -1)
+        tire.register(root.find("asset"), "service")
+        tire.place(body, "service", (0, 0.814, -0.35))
+        camera(world, "wheel_fit_view", [5.86, 1.03, 1.46], [4.10, 1.97, 0.78], 46)
+    # A world-fixed hub locates the mount in both models. Site frames set the
+    # wheel centre and axle; welding is enabled only after hand alignment.
+    element(world, "site", name="front_hub", pos=WHEEL_HUB, size=0.012, group=5)
+    element(body, "site", name="wheel_center", pos=[0, 0, 0], size=0.01, group=5)
+    eq = root.find("equality")
+    if eq is None:
+        eq = element(root, "equality")
+    element(
+        eq,
+        "weld",
+        name="wheel_fastener",
+        site1="front_hub",
+        site2="wheel_center",
+        active="false",
+        solref=[0.012, 1],
+    )
+
+
 def vehicle(trimmed):
     p = Part()
     # Longitudinal stations make the shoulder line and a genuinely recessed arch

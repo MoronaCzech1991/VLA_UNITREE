@@ -8,9 +8,7 @@ import mujoco as mj
 import numpy as np
 
 from teacher import (
-    COLORS,
     DISPATCH_XY,
-    ENGLISH_COLORS,
     HALF_BOX,
     INPUT_Z,
     OUTPUT_Z,
@@ -22,6 +20,7 @@ from teacher import (
     observation,
     reset,
 )
+from wheel_fitting import WheelFitting
 
 LEGS = [
     f"{side}_{joint}_joint"
@@ -59,10 +58,12 @@ class Walker:
         self.act = [model.actuator(name).id for name in LEGS]
         self.last = np.zeros(12)
         self.pelvis = model.body("pelvis").id
+        self.speed = np.zeros(2)
 
     def reset(self):
         self.policy.reset_memory()
         self.last.fill(0)
+        self.speed.fill(0)
         self.data.qpos[self.q] = STAND
         self.data.ctrl[self.act] = STAND
 
@@ -72,10 +73,13 @@ class Walker:
         yaw = math.atan2(rot[1, 0], rot[0, 0])
         delta = np.asarray(goal) - d.qpos[:2]
         c, s = math.cos(yaw), math.sin(yaw)
-        local = np.array([c * delta[0] + s * delta[1], -s * delta[0] + c * delta[1]])
+        # Damp the approach velocity before the feet reach a bench or portal.
+        self.speed = 0.85 * self.speed + 0.15 * d.qvel[:2]
+        velocity = 1.65 * delta - 0.58 * self.speed
+        local = np.array([c * velocity[0] + s * velocity[1], -s * velocity[0] + c * velocity[1]])
         angle = math.remainder(heading - yaw, 2 * math.pi)
         command = np.clip(
-            [1.7 * local[0], 1.7 * local[1], 2 * angle], [-0.36, -0.30, -0.85], [0.55, 0.30, 0.85]
+            [local[0], local[1], 2 * angle], [-0.36, -0.30, -0.85], [0.55, 0.30, 0.85]
         )
         phase = 2 * math.pi * d.time / 0.8
         obs = np.r_[
@@ -108,18 +112,48 @@ def locate_box(model, data, renderer, color):
     return top - [0, 0, HALF_BOX[2]]
 
 
+class Gripper:
+    def __init__(self, model, side):
+        self.use_rest_pose = False
+        self.site = model.site(f"hand_{side}").id
+        self.joints = arm(model, side)[1:]
+        self.rest_pose = [-0.25, 0.16 if side == "left" else -0.16, 0, 0.9, 0, 0, 0]
+        self.actuators = [model.actuator(model.joint(j).name).id for j in self.joints]
+        self.q = model.jnt_qposadr[self.joints]
+        fingers, self.closed = finger_pose(model, side)
+        by_q = {model.jnt_qposadr[j]: a for a, j in enumerate(model.actuator_trnid[:, 0])}
+        self.fingers = [by_q[q] for q in fingers]
+
+    def command(self, model, data, ik, position, grip):
+        ik.qpos[:] = data.qpos
+        # Starting the bimanual solve from the same elbow posture avoids
+        # trapping one wrist against its joint limits during the low-to-high lift.
+        if self.use_rest_pose:
+            ik.qpos[self.q] = self.rest_pose
+            for _ in range(3):
+                approach(model, ik, self.site, self.joints, position)
+                if np.linalg.norm(ik.site_xpos[self.site] - position) < 0.003:
+                    break
+        else:
+            approach(model, ik, self.site, self.joints, position)
+        current = data.ctrl[self.actuators]
+        data.ctrl[self.actuators] = current + np.clip(ik.qpos[self.q] - current, -0.045, 0.045)
+        data.ctrl[self.fingers] = grip * self.closed
+
+
 class Delivery:
     """The route guides velocity; the leg policy and ground contacts move the base."""
 
-    def __init__(self, model, data, walker, physics, viewer, color):
+    def __init__(self, model, data, walker, physics, viewer):
         self.model, self.data, self.walker = model, data, walker
         self.physics, self.viewer = physics, viewer
-        self.color = color
-        self.box = boxes(model)[color]
-        self.velocity = model.joint(f"caixa_{color}").dofadr.item()
+        self.box = boxes(model)["azul"]
+        self.velocity = model.joint("caixa_azul").dofadr.item()
+        self.hands = {side: Gripper(model, side) for side in ("left", "right")}
+        self.wheel = WheelFitting(model, data, self.hands)
         self.goal = np.array([0.0, 0.0])
         self.heading = 0.0
-        self.hand = None
+        self.box_hand = None
         self.held = False
         self.ik = mj.MjData(model)
 
@@ -127,38 +161,22 @@ class Delivery:
         self.viewer.stage = label
         print(f"  {label}", flush=True)
 
-    def bind_hand(self, side):
-        m = self.model
-        self.hand = m.site(f"hand_{side}").id
-        self.arm = arm(m, side)[1:]  # Keep the torso aligned with the walking direction.
-        self.actuators = [m.actuator(m.joint(j).name).id for j in self.arm]
-        self.arm_q = m.jnt_qposadr[self.arm]
-        fingers, self.closed = finger_pose(m, side)
-        servo_by_q = {
-            m.jnt_qposadr[joint]: actuator for actuator, joint in enumerate(m.actuator_trnid[:, 0])
-        }
-        self.finger_act = [servo_by_q[address] for address in fingers]
-
-    def tick(self, hand_target=None, grip=None):
+    def tick(self, commands=()):
         if not self.viewer.is_running():
             return False
         start = time.monotonic()
         m, d = self.model, self.data
         self.walker.drive(self.goal, self.heading)
-        if hand_target is not None:
-            self.ik.qpos[:] = d.qpos
-            approach(m, self.ik, self.hand, self.arm, hand_target)
-            current = d.ctrl[self.actuators]
-            d.ctrl[self.actuators] = current + np.clip(
-                self.ik.qpos[self.arm_q] - current, -0.09, 0.09
-            )
-        if grip is not None:
-            d.ctrl[self.finger_act] = grip * self.closed
+        for hand, target, grip in commands:
+            hand.command(m, d, self.ik, target, grip)
         self.physics.step()
         mj.mj_forward(m, d)
         if self.held:
-            d.qpos[self.box : self.box + 3] = d.site_xpos[self.hand] + self.attachment
+            d.qpos[self.box : self.box + 3] = d.site_xpos[self.box_hand.site] + self.attachment
             d.qvel[self.velocity : self.velocity + 6] = 0
+            mj.mj_forward(m, d)
+        if self.wheel.carried:
+            self.wheel.follow_hands()
             mj.mj_forward(m, d)
         if (
             not np.isfinite(d.qpos).all()
@@ -183,26 +201,42 @@ class Delivery:
             yaw = math.atan2(rot[1, 0], rot[0, 0])
             aligned = abs(math.remainder(heading - yaw, 2 * math.pi)) < 0.12
             close = np.linalg.norm(d.qpos[:2] - self.goal) < 0.105
-            settled = settled + 1 if aligned and close else 0
+            settled = (
+                settled + 1 if aligned and close and np.linalg.norm(self.walker.speed) < 0.16 else 0
+            )
             if settled >= 24:
                 return True
         raise RuntimeError(f"G1 could not reach {xy} during {label}.")
 
-    def reach(self, stage, target, ticks, grip):
+    def reach_with(self, stage, targets, ticks, grip):
         self.set_stage(stage)
-        start = self.data.site_xpos[self.hand].copy()
-        initial = self.data.ctrl[self.finger_act[0]] / self.closed[0]
+        starts = [
+            (
+                hand,
+                self.data.site_xpos[hand.site].copy(),
+                self.data.ctrl[hand.fingers[0]] / hand.closed[0],
+                target,
+            )
+            for hand, target in targets
+        ]
         for fraction in np.linspace(1 / ticks, 1, ticks):
             t = fraction**2 * (3 - 2 * fraction)
-            if not self.tick(start + t * (target - start), initial + t * (grip - initial)):
+            commands = [
+                (hand, start + t * (target - start), initial + t * (grip - initial))
+                for hand, start, initial, target in starts
+            ]
+            if not self.tick(commands):
                 return False
         return True
+
+    def reach(self, stage, target, ticks, grip):
+        return self.reach_with(stage, [(self.box_hand, target)], ticks, grip)
 
     def execute(self, renderer):
         if not self.navigate("Walk to pickup", (0, 0), 0):
             return False
-        box = locate_box(self.model, self.data, renderer, self.color)
-        self.bind_hand("left" if box[1] > 0 else "right")
+        box = locate_box(self.model, self.data, renderer, "azul")
+        self.box_hand = self.hands["left" if box[1] > 0 else "right"]
         above = np.array([0.0, 0.0, 0.07])
         pickup = box
         if not (
@@ -211,7 +245,7 @@ class Delivery:
         ):
             return False
         self.attachment = (
-            self.data.qpos[self.box : self.box + 3].copy() - self.data.site_xpos[self.hand]
+            self.data.qpos[self.box : self.box + 3].copy() - self.data.site_xpos[self.box_hand.site]
         )
         if np.linalg.norm(self.attachment) > 0.052:
             raise RuntimeError("The gripper missed the selected box.")
@@ -245,7 +279,7 @@ class Delivery:
             or abs(xyz[2] - OUTPUT_Z - HALF_BOX[2]) > 0.025
         ):
             raise RuntimeError(f"Box missed the dispatch bench: {xyz.round(3)}")
-        print(f"SUCCESS: {ENGLISH_COLORS[self.color]} box delivered to {xyz.round(3)}", flush=True)
+        print(f"Blue box delivered to {xyz.round(3)}", flush=True)
         return True
 
 
@@ -260,8 +294,16 @@ def deliver(args, model, data, renderer, robot, physics, viewer, rng):
         data.qpos[0] = -1.55
         walker.reset()
         mj.mj_forward(model, data)
-        color = COLORS[episode % len(COLORS)]
         viewer.episode = episode + 1
-        viewer.instruction = f"Carry the {ENGLISH_COLORS[color]} box to dispatch."
-        if not Delivery(model, data, walker, physics, viewer, color).execute(renderer):
+        viewer.instruction = "Deliver the blue box, then fit the wheel."
+        task = Delivery(model, data, walker, physics, viewer)
+        orange = boxes(model)["marrom"]
+        orange_start = data.qpos[orange : orange + 3].copy()
+        if not task.execute(renderer) or not task.wheel.install(task):
             return
+        if np.linalg.norm(data.qpos[orange : orange + 3] - orange_start) > 0.005:
+            raise RuntimeError("The orange box moved from its input bench.")
+        placed = data.qpos[task.box : task.box + 3]
+        if np.linalg.norm(placed - np.r_[DISPATCH_XY, OUTPUT_Z + HALF_BOX[2]]) > 0.12:
+            raise RuntimeError("The blue box moved from dispatch during wheel installation.")
+        print("SUCCESS: blue box at dispatch, wheel secured, orange box untouched.", flush=True)

@@ -296,6 +296,11 @@ def main():
                     from walking_delivery import deliver
                     execute = deliver
                 execute(args, model, data, renderer, robot, physics, viewer, rng)
+                if walking and viewer.is_running():
+                    with window.lock():
+                        if window.cam.type == mj.mjtCamera.mjCAMERA_TRACKING:
+                            window.cam.type = mj.mjtCamera.mjCAMERA_FIXED
+                            window.cam.fixedcamid = model.camera("wheel_fit_view").id
                 viewer.stage = "Finished"
                 print("Close the viewer to exit.", flush=True)
                 while viewer.is_running():

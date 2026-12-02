@@ -20,8 +20,14 @@ class Telemetry:
         self.last = -1.0
         self.start = time.monotonic()
         self.csv = csv.writer(stream)
-        self.csv.writerow(["elapsed_s", "episode", "stage", "instruction", "saved",
-                           "blue_x", "blue_y", "blue_z", "brown_x", "brown_y", "brown_z"])
+        self.wheel = None
+        columns = ["elapsed_s", "episode", "stage", "instruction", "saved",
+                   "blue_x", "blue_y", "blue_z", "brown_x", "brown_y", "brown_z"]
+        if mj.mj_name2id(model, mj.mjtObj.mjOBJ_JOINT, "service_wheel_joint") >= 0:
+            self.wheel = data.joint("service_wheel_joint").qpos[:3]
+            self.fastener = model.equality("wheel_fastener").id
+            columns.extend(["wheel_x", "wheel_y", "wheel_z", "wheel_secured"])
+        self.csv.writerow(columns)
         self.stream = stream
 
     def is_running(self):
@@ -32,14 +38,22 @@ class Telemetry:
         if self.last < 0 or now - self.last >= 0.12:
             self.last = now
             blue, brown = [self.data.qpos[a:a + 3] for a in self.addresses.values()]
-            self.csv.writerow([round(now, 3), self.episode, self.stage, self.instruction,
-                               self.saved, *blue, *brown])
-            self.stream.flush()
-            labels = "Mode\nPhysics\nEpisode\nStage\nSaved demos\nInstruction\nBlue XYZ (m)\nBrown XYZ (m)"
+            row = [round(now, 3), self.episode, self.stage, self.instruction,
+                   self.saved, *blue, *brown]
+            second_color = "Orange" if self.wheel is not None else "Brown"
+            labels = f"Mode\nPhysics\nEpisode\nStage\nSaved demos\nInstruction\nBlue XYZ (m)\n{second_color} XYZ (m)"
             values = "\n".join([self.mode, self.device, str(self.episode), self.stage,
-                                 str(self.saved), self.instruction,
-                                 "  ".join(f"{v:.2f}" for v in blue),
-                                 "  ".join(f"{v:.2f}" for v in brown)])
+                                str(self.saved), self.instruction,
+                                "  ".join(f"{v:.2f}" for v in blue),
+                                "  ".join(f"{v:.2f}" for v in brown)])
+            if self.wheel is not None:
+                secured = bool(self.data.eq_active[self.fastener])
+                row.extend([*self.wheel, int(secured)])
+                labels += "\nWheel XYZ (m)\nHub fastener"
+                values += "\n" + "  ".join(f"{v:.2f}" for v in self.wheel)
+                values += "\nSecured" if secured else "\nOpen"
+            self.csv.writerow(row)
+            self.stream.flush()
             self.viewer.set_texts((mj.mjtFontScale.mjFONTSCALE_100,
                                    mj.mjtGridPos.mjGRID_BOTTOMLEFT, labels, values))
         self.viewer.sync()

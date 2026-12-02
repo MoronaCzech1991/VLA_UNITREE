@@ -109,6 +109,9 @@ def build(assets, scene="workstation", *, physics_only=False, walking=False):
         body = add(world, "body", name=color, pos=[0.35, 0, INPUT_Z + HALF_BOX[2]])
         add(body, "freejoint", name=f"caixa_{color}")
         add(body, "geom", type="box", size=HALF_BOX, mass=0.6, rgba=rgba)
+    if walking:
+        from scenes.assembly_line import add_service_wheel
+        add_service_wheel(root, physics_only)
     return mj.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
 
 
@@ -255,6 +258,7 @@ class Physics:
                 self.data_gpu.qvel.assign(d.qvel[None, :].astype(np.float32))
                 if self.walking:
                     self.data_gpu.ctrl.assign(d.ctrl[None, :].astype(np.float32))
+                    self.data_gpu.eq_active.assign(d.eq_active[None, :])
                 self.wp.capture_launch(self.graph)
                 d.qpos[:] = self.data_gpu.qpos.numpy()[0]
                 d.qvel[:] = self.data_gpu.qvel.numpy()[0]

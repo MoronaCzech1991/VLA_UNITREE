@@ -2,7 +2,9 @@
 
 ## Automotive assembly hall
 
-The G1 walks from a pickup bench to a separate dispatch bench beside a six-bay vehicle assembly line in a 40 m × 18 m hall. The bays include body shells on carriers, wheel-fit and trim stations, overhead inspection lights, suspended air tools, parts carts and a marked logistics aisle.
+The G1 delivers a blue parts box, then installs a wheel on the white car at station 04 of a six-bay assembly line in a 40 m × 18 m hall. The bays include body shells on carriers, wheel-fit and trim stations, overhead inspection lights, suspended air tools, parts carts and a marked logistics aisle.
+
+![Installed wheel on the aisle-facing front hub of the white car with live MuJoCo telemetry](docs/images/wheel-installed.jpg)
 
 ![The G1 carrying a blue box toward dispatch in the native MuJoCo window with both side panels and live telemetry](docs/images/walking-delivery.jpg)
 
@@ -23,14 +25,18 @@ cd ~/VLA_UNITREE && git fetch origin && git switch update-robot &&
 git pull --ff-only origin update-robot && source .venv-vla/bin/activate &&
 env -u LIBGL_ALWAYS_SOFTWARE MUJOCO_GL=egl GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA \
   python -u demo.py preview --scene assembly-line --device cuda:0 \
-  --assets ~/mujoco-demo/mujoco_menagerie/unitree_g1 --episodes 2
+  --assets ~/mujoco-demo/mujoco_menagerie/unitree_g1 --episodes 1
 ```
 
-The native MuJoCo viewer opens with both side panels and the telemetry overlay visible. The camera follows the free-base G1. It starts 1.55 m from pickup, walks to the requested box, grasps it, turns and carries it about 3.6 m to the dispatch bench. It releases the box, then checks that the box settled on the bench. The two episodes alternate blue and brown boxes. The viewer stays open after delivery.
+The native MuJoCo viewer opens with both side panels and live telemetry. Each episode runs the following sequence.
 
-**Walking controller.** Unitree's pretrained recurrent G1 velocity policy, `motion.pt`, commands twelve leg joints at 50 Hz. Foot contacts and joint torques move the robot. RGB color localization, waypoint navigation, arm inverse kinematics and the assisted grasp provide the delivery sequence. This preview uses a locomotion policy and a scripted task controller. The CUDA launch selects the GPU for both PyTorch locomotion inference and MuJoCo Warp physics. It uses the PyTorch installation in the existing VLA environment. The small policy is bundled with its [upstream license](policies/unitree_g1/LICENSE). [Original Unitree checkpoint and deployment configuration](https://github.com/unitreerobotics/unitree_rl_gym/tree/276801e46c5d433564f24658bac64f254b7d2d4b/deploy)
+1. The G1 walks to the pickup bench, takes the blue box, carries it to dispatch and releases it. The orange box stays at pickup.
+2. It walks to the loose wheel standing on the aisle floor beside the parts cart. It takes the upper rim with both hands, lifts the wheel and carries it to station 04.
+3. It aligns the wheel with the white car’s aisle-facing front hub, seats it, opens its fingers and steps back. Success requires the wheel to stay secured after release, the blue box to stay at dispatch and the orange box to stay at pickup.
 
-Press **]** to cycle through the station, hall overview, inspection aisle and overhead pickup camera. Press **Esc** for free orbit. Close the window to exit. The terminal prints each delivery stage and the XYZ coordinates on successful placement. The normal telemetry CSV is saved under `runs/`.
+The camera follows the G1 by default and switches to a close view of the installed wheel at the end. Use **]** to cycle through fixed views or **Esc** for free orbit. The window stays open for inspection. The overlay and the CSV under `runs/` show the current stage, object positions and whether the hub fastener is open or secured.
+
+**How the preview is controlled.** Unitree’s pretrained recurrent walking policy, `motion.pt`, commands twelve leg joints at 50 Hz. The CUDA launch runs the policy and MuJoCo Warp physics on the GPU. A scripted task controller locates the blue box in the RGB image, navigates to the known wheel staging area and hub, and uses arm inverse kinematics and assisted grasps. A simulated fastener holds the aligned wheel after release. The wheel-fitting task does not use a VLA checkpoint. [Unitree policy and configuration](https://github.com/unitreerobotics/unitree_rl_gym/tree/276801e46c5d433564f24658bac64f254b7d2d4b/deploy) · [Bundled policy license](policies/unitree_g1/LICENSE)
 
 For fixed-base demonstration recording or trained SmolVLA inference, add `--scene assembly-line` to the existing `demo.py collect` or `demo.py run` commands below. Use a fresh dataset path for factory recordings. An existing checkpoint may need additional training on factory images. The `workstation` scene is the default when you omit `--scene`.
 
@@ -42,7 +48,7 @@ For fixed-base demonstration recording or trained SmolVLA inference, add `--scen
 
 | Workflow | Controller | Task and viewer |
 | --- | --- | --- |
-| Assembly hall, `preview` | Unitree G1 recurrent leg policy plus task controller | Walk to pickup, carry and release at dispatch, native GUI with telemetry |
+| Assembly hall, `preview` | Unitree G1 recurrent leg policy plus task controller | Deliver the blue box, then pick up and fit the wheel on the white car, native GUI with telemetry |
 | MuJoCo workstation, `collect` | Scripted demonstration teacher | Fixed-base G1 transfers boxes, native MuJoCo GUI and live telemetry |
 | MuJoCo workstation, `run` | Fine-tuned SmolVLA | Fixed-base box transfer, native MuJoCo GUI |
 | MuJoCo SONIC rollout | Pretrained pi0.5 plus SONIC | Whole-body walking, live Rerun viewer in the Windows browser |
