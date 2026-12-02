@@ -22,9 +22,10 @@ def training_view(model, data, show):
         yield TrainingView(None)
         return
     import mujoco as mj
-    from mujoco import viewer
 
-    with viewer.launch_passive(model, data, show_left_ui=True, show_right_ui=True) as window:
+    from telemetry import native_window
+
+    with native_window(model, data) as window:
         with window.lock():
             window.cam.type = mj.mjtCamera.mjCAMERA_TRACKING
             window.cam.trackbodyid = model.body("pelvis").id

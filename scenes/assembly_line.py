@@ -21,7 +21,9 @@ COLORS = {
     "tread": (0.038, 0.042, 0.046),
     "seat": (0.18, 0.21, 0.22),
     "glass": (0.15, 0.235, 0.26),
-    "glazing": (0.25, 0.41, 0.46),
+    "glazing": (0.30, 0.45, 0.50),
+    "side_glazing": (0.15, 0.25, 0.29),
+    "panoramic": (0.09, 0.15, 0.17),
     "glint": (0.28, 0.385, 0.40),
     "daylight": (0.76, 0.89, 0.91),
     "ice": (0.80, 0.85, 0.88),
@@ -295,6 +297,12 @@ WHEEL_HUB = np.array([BAYS[3] + 1.36, LINE_Y - 0.814, 0.42 + 0.35])
 WHEEL_START = np.array([-2.05, -0.91, 0.34])
 
 
+def sample_wheel_xy(rng):
+    """Sample clear floor on either side of the pickup benches, away from carts."""
+    x_range = (-2.62, -0.98) if rng.random() < 0.55 else (0.97, 1.48)
+    return np.array([rng.uniform(*x_range), rng.uniform(-1.95, -0.65)])
+
+
 def add_service_wheel(root, physics_only):
     world = root.find("worldbody")
     body = element(world, "body", name="service_wheel", pos=WHEEL_START)
@@ -410,15 +418,6 @@ def suv_fascia(p):
         lambda y: 0.56 + 0.11 * y * y,
         0.009,
     )
-    for side in (-1, 1):
-        for a, b in itertools.pairwise([(0.58, 0.688), (0.73, 0.692), (0.90, 0.674)]):
-            p.bar(
-                "paint",
-                (suv_nose(a[0]) + 0.014, side * a[0], a[1]),
-                (suv_nose(b[0]) + 0.014, side * b[0], b[1]),
-                0.026,
-                0.028,
-            )
     for z in (0.37, 0.424, 0.475, 0.526):
         skin(
             "frame",
@@ -474,6 +473,37 @@ def suv_fascia(p):
         ):
             p.bar("lens", a, b, 0.019, 0.016)
         p.bar("amber", at(0.905, 0.873), at(0.924, 0.932), 0.015, 0.015)
+        # Recessed corner intake follows the bumper. The chrome surround has a
+        # dark pocket behind it at every point, including its outboard return.
+        vent = np.array(
+            [
+                (0.598, 0.348, 0.532),
+                (0.658, 0.349, 0.570),
+                (0.738, 0.356, 0.598),
+                (0.819, 0.364, 0.615),
+                (0.875, 0.379, 0.602),
+                (0.902, 0.408, 0.583),
+            ]
+        )
+        skin(
+            "graphite",
+            side * vent[:, 0],
+            lambda y, limits=vent: np.interp(abs(y), limits[:, 0], limits[:, 1]),
+            lambda y, limits=vent: np.interp(abs(y), limits[:, 0], limits[:, 2]),
+            0.020,
+        )
+        for level in (0.421, 0.471, 0.521):
+            skin(
+                "frame",
+                side * np.linspace(0.684, 0.876, 11),
+                lambda y, h=level: h + 0.012 * abs(y),
+                lambda y, h=level: h + 0.012 * abs(y) + 0.009,
+                0.025,
+            )
+        for y in (0.36, 0.778):
+            x, sy, z = at(y, 0.645, 0.009)
+            p.bar("graphite", (x - 0.006, sy, z), (x + 0.003, sy, z), 0.027, sides=12)
+            p.bar("paint", (x + 0.004, sy, z), (x + 0.006, sy, z), 0.019, sides=12)
         for a, b in itertools.pairwise(
             [
                 at(0.634, 0.546),
@@ -483,7 +513,11 @@ def suv_fascia(p):
                 at(0.80, 0.375),
             ]
         ):
-            p.bar("alloy", a, b, 0.020, 0.017)
+            strip = np.linspace(abs(a[1]), abs(b[1]), 9)
+            heights = np.linspace(a[2], b[2], len(strip))
+            edges = [at(y, z, 0.029) for y, z in zip(strip, heights)]
+            for begin, end in itertools.pairwise(edges):
+                p.bar("alloy", begin, end, 0.020, 0.017)
 
 
 def vehicle(trimmed):
@@ -515,7 +549,7 @@ def vehicle(trimmed):
     for cx in (-1.36, 1.36):
         xs.update(cx + 0.404 * cos(a) for a in np.linspace(0, pi, 33))
     panels = []
-    for x in sorted(xs):
+    for x in sorted(value for value in xs if value <= 2.06):
         w, h = shape(x)
         dx = min(abs(x + 1.36), abs(x - 1.36))
         bottom = 0.267 if dx > 0.404 else 0.342 + sqrt(max(0, 0.404**2 - dx**2))
@@ -546,6 +580,23 @@ def vehicle(trimmed):
         )
     p.smooth_strip("paint", [r[1:10] for r in panels])
     p.smooth_strip("paint", [r[10:] + [r[0]] for r in panels])
+    # Connect the fender returns to the actual edge of the grille. Extending the
+    # closed hull behind the grille made its corners poke through the chrome.
+    for side in (-1, 1):
+        edge = (
+            panels[-1][1:10] if side == 1 else [panels[-1][0], *panels[-1][10:][::-1]]
+        )
+        bottom, top = edge[0][2], edge[-1][2]
+        rim = [
+            (
+                suv_nose(0.93),
+                side * 0.93,
+                0.292
+                + (z - bottom) / (top - bottom) * (0.995 + 0.020 * 0.93**2 - 0.292),
+            )
+            for _, _, z in edge
+        ]
+        p.smooth_strip("paint", [rim, edge] if side < 0 else [edge, rim])
     p.face("paint", panels[0][::-1])
     for a, b in itertools.pairwise(panels):
         p.face("rubber", (a[0], a[1], b[1], b[0]))
@@ -638,7 +689,14 @@ def vehicle(trimmed):
         pts = [glasspoint(x, z) for x, z in outline]
         if side > 0:
             pts.reverse()
-        p.loft("rubber", [[(x, y - side * 0.018, z) for x, y, z in pts], pts])
+        for a, b in itertools.pairwise([*pts, pts[0]]):
+            p.bar("rubber", a, b, 0.033, 0.027)
+        for bottom, top in [
+            ((-0.332, 1.08), (-0.385, 1.628)),
+            ((-1.458, 1.102), (-1.417, 1.625)),
+        ]:
+            p.bar("graphite", glasspoint(*bottom), glasspoint(*top), 0.076, 0.042)
+
         lights = [
             [
                 (0.995, 1.105),
@@ -662,15 +720,9 @@ def vehicle(trimmed):
             pts = [glasspoint(x, z, 0.009) for x, z in window]
             if side > 0:
                 pts.reverse()
-            p.face("glass", pts)
-            p.face("glass", pts[::-1])
-        for glass in [
-            [(0.404, 1.591), (0.320, 1.591), (-0.219, 1.113), (-0.165, 1.113)],
-            [(-0.724, 1.59), (-0.771, 1.59), (-1.285, 1.13), (-1.249, 1.13)],
-        ]:
-            pane = [glasspoint(x, z, 0.011) for x, z in glass]
-            p.face("window_light", pane)
-            p.face("window_light", pane[::-1])
+            p.face("side_glazing", pts)
+            for a, b in itertools.pairwise([*pts, pts[0]]):
+                p.bar("rubber", a, b, 0.015, 0.013)
         for a, b in itertools.pairwise(outline + [outline[0]]):
             p.bar("alloy", glasspoint(*a, 0.016), glasspoint(*b, 0.016), 0.016, 0.016)
         for a, b, width in [
@@ -818,49 +870,112 @@ def vehicle(trimmed):
                 ]
             )
         p.smooth_strip("glazing", rows if front else rows[::-1])
-        if front:
-            # Reflections of the suspended inspection lights follow the convex windshield.
-            for f0, f1, width in [
-                (-0.98, -0.40, 0.035),
-                (-0.81, -0.24, 0.014),
-                (0.34, 0.88, 0.020),
-            ]:
-                band = []
-                for t in np.linspace(0.035, 0.973, 13):
-                    f = f0 + (f1 - f0) * t
-                    w = (1 - t) * 0.874 + t * 0.704
-                    z = (1 - t) * 1.071 + t * 1.615
-                    x = (1 - t) * 1.109 + t * 0.506
-                    band.append(
-                        [
-                            (
-                                x + 0.046 * (1 - g * g) + 0.002,
-                                g * w,
-                                z + 0.025 * (1 - g * g) + 0.002,
-                            )
-                            for g in (f, f + width)
-                        ]
-                    )
-                p.smooth_strip("inspection_glint", band)
         for row in (rows[0], rows[-1]):
             for a, b in itertools.pairwise(row):
                 p.bar("rubber", a, b, 0.020, sides=6)
+    # Form the roof with a rolled edge over the gutters, and a flush dark sunroof.
+    profiles = [
+        (-2.10, 0.66, 1.595),
+        (-1.97, 0.706, 1.640),
+        (-1.75, 0.739, 1.665),
+        (-1.36, 0.750, 1.675),
+        (-0.60, 0.752, 1.681),
+        (-0.04, 0.744, 1.674),
+        (0.29, 0.726, 1.654),
+        (0.51, 0.705, 1.617),
+    ]
+
+    def roof_at(x, f):
+        px, pw, pz = np.array(profiles).T
+        return (x, f * np.interp(x, px, pw), np.interp(x, px, pz) + 0.042 * (1 - f * f))
+
+    rows = [[roof_at(x, f) for f in np.linspace(1, -1, 27)] for x, _, _ in profiles]
+    p.smooth_strip("paint", rows)
+    for side in (-1, 1):
+        for a, b in itertools.pairwise(profiles):
+            p.bar(
+                "rubber",
+                roof_at(a[0], side * 0.99),
+                roof_at(b[0], side * 0.99),
+                0.014,
+                0.016,
+            )
+    panel = []
+    for t in np.linspace(0, 1, 29):
+        x = -1.52 + 1.66 * t
+        width = 0.70 + 0.047 * min(1, t * 12, (1 - t) * 12)
+        panel.append(
+            [
+                (a, b, c + 0.004)
+                for a, b, c in (roof_at(x, f) for f in np.linspace(width, -width, 23))
+            ]
+        )
+    p.smooth_strip("panoramic", panel)
+    # Interior parts remain visible through the laminated windshield.
+    p.box("graphite", (-0.56, 0, 0.605), (3.1, 1.65, 0.08))
+    p.box("graphite", (0.73, 0, 1.022), (0.32, 1.59, 0.135))
+    p.box("frame", (0.66, 0, 1.105), (0.22, 0.37, 0.025))
+    p.box("seat", (-1.62, 0, 0.87), (0.46, 1.18, 0.15))
+    p.bar("seat", (-1.78, -0.59, 1.012), (-1.78, 0.59, 1.012), 0.27, 0.14)
+    for side in (-1, 1):
+        p.box("seat", (-1.78, side * 0.37, 1.194), (0.125, 0.211, 0.157))
+    steering = []
+    for a in np.linspace(0, 2 * pi, 29):
+        steering.append(
+            (0.526 - 0.054 * sin(a), 0.404 + 0.168 * cos(a), 1.113 + 0.143 * sin(a))
+        )
+    for a, b in itertools.pairwise(steering):
+        p.bar("rubber", a, b, 0.027, sides=8)
+    for i in (0, 14, 21):
+        p.bar("graphite", (0.524, 0.404, 1.113), steering[i], 0.031, 0.017)
+    p.box("graphite", (0.526, 0.404, 1.113), (0.055, 0.105, 0.065))
+    p.bar("rubber", (0.509, 0, 1.586), (0.575, 0, 1.488), 0.018, sides=8)
+    p.box("graphite", (0.577, 0, 1.488), (0.047, 0.23, 0.076))
     for y in (-0.38, 0.35):
         p.bar(
             "rubber", (1.104, y - 0.27, 1.115), (1.046, y + 0.223, 1.167), 0.018, 0.021
         )
     p.box("graphite", (0.83, 0, 1.041), (0.34, 1.50, 0.11))
     for side in (-1, 1):
-        for x in (-0.90, 0.03):
-            p.box("seat", (x, side * 0.4, 0.80), (0.45, 0.44, 0.12))
-            p.bar(
-                "seat",
-                (x - 0.13, side * 0.4, 0.82),
-                (x - 0.28, side * 0.4, 1.18),
-                0.39,
-                0.11,
-            )
-            p.box("seat", (x - 0.30, side * 0.4, 1.27), (0.12, 0.22, 0.15))
+        for x in (-0.93, 0.07):
+            cy = side * 0.406
+            for z, cx, width, thick in [
+                (0.825, x, 0.199, 0.204),
+                (0.914, x - 0.134, 0.202, 0.091),
+                (1.11, x - 0.215, 0.204, 0.070),
+                (1.205, x - 0.26, 0.151, 0.050),
+            ]:
+                ring = [
+                    (cx + thick * cos(a), cy + width * sin(a), z)
+                    for a in np.linspace(0, 2 * pi, 17)[:-1]
+                ]
+                if z == 0.825:
+                    profile = [ring]
+                else:
+                    profile.append(ring)
+            p.loft("seat", profile)
+            for y in (-0.060, 0.060):
+                p.bar(
+                    "alloy",
+                    (x - 0.25, cy + y, 1.19),
+                    (x - 0.265, cy + y, 1.263),
+                    0.012,
+                    sides=8,
+                )
+            headrest = []
+            for z, w, d in [
+                (1.246, 0.092, 0.045),
+                (1.27, 0.117, 0.059),
+                (1.355, 0.118, 0.061),
+                (1.376, 0.093, 0.044),
+            ]:
+                headrest.append(
+                    [
+                        (x - 0.267 + d * cos(a), cy + w * sin(a), z)
+                        for a in np.linspace(0, 2 * pi, 17)[:-1]
+                    ]
+                )
+            p.loft("seat", headrest)
     # Pressed liftgate below the backlight, continuous taillamp bar and two-piece spoiler.
     for z, mat, thickness in [
         (0.992, "rubber", 0.069),
@@ -1301,6 +1416,8 @@ def add_assembly_line(root):
             "slate",
             "glass",
             "glazing",
+            "side_glazing",
+            "panoramic",
             "alloy",
             "rotor",
         )
@@ -1311,7 +1428,7 @@ def add_assembly_line(root):
             asset,
             "material",
             name="line_" + mat,
-            rgba=[*rgb, 0.84 if mat == "glazing" else 1],
+            rgba=[*rgb, {"glazing": 0.31, "side_glazing": 0.49}.get(mat, 1)],
             specular=0.73 if glossy else 0.12,
             shininess=0.55 if glossy else 0.16,
             emission=emission,

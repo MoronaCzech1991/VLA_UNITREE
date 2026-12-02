@@ -9,12 +9,16 @@ from torch import nn
 from torch.nn import functional as F
 
 from box_colors import box_request
+from scenes.assembly_line import WHEEL_START
 from walking_delivery import STAND, WEIGHTS
 
 ROOT = Path(__file__).parent
 ADAPTER = ROOT / "policies/g1_smolvla/control.npz"
 BASE_ID = "lerobot/smolvla_base"
 PROCESSOR_ID = "HuggingFaceTB/SmolVLM2-500M-Video-Instruct"
+WHEEL_APPROACH = ("Walk to wheel staging", "Face the loose wheel", "Approach wheel on floor")
+WHEEL_RELATIVE = (*WHEEL_APPROACH, "Reach for upper rim", "Grasp wheel with both hands",
+                  "Lift the wheel", "Clear wheel staging", "Turn along the aisle")
 VLM_PERIOD = 10
 VISION_DIM = 128
 LANG_DIM = 96
@@ -152,7 +156,18 @@ class WholeBodyPolicy:
                     {k: torch.from_numpy(w[name + "." + k]) for k in layer.state_dict()}
                 )
                 layer.eval().to(device)
-            for name in ("dm", "ds", "am", "asc", "ym", "ys", "goals", "horizons"):
+            # These indices and durations are chosen on the host. Indexing prebuilt
+            # device rows avoids a CUDA round trip for one_hot at every motor tick.
+            self.horizons = w["horizons"].astype(int).clip(min=1)
+            self.phases = {}
+            for duration in np.unique(self.horizons):
+                phase = np.arange(duration + 1, dtype=np.float64) / duration
+                angle = phase * np.pi
+                self.phases[duration] = self.tensor(np.column_stack((
+                    phase, phase**2, np.sin(angle), np.cos(angle), np.sin(2 * angle),
+                )))
+            self.mode_codes = torch.eye(self.n + 1, device=device)
+            for name in ("dm", "ds", "am", "asc", "ym", "ys", "goals"):
                 setattr(self, name, torch.as_tensor(w[name], device=device))
             self.prior = torch.as_tensor(
                 w["prior"] if "prior" in w else np.zeros((self.n + 1, self.n), np.float32),
@@ -172,6 +187,8 @@ class WholeBodyPolicy:
                     choice = (tuple(map(int, pair)), torch.as_tensor(row, device=device))
                     for index in pair:
                         self.visual_choices[int(index)] = choice
+        self.wheel_reference = self.tensor(WHEEL_START[:2])  # origin of the recorded pickup motions
+        self.wheel_search = None
         self.legs = torch.jit.load(str(WEIGHTS), map_location=device).eval()
         self.stand = torch.as_tensor(STAND, dtype=torch.float32, device=device)
         self.reset()
@@ -199,12 +216,17 @@ class WholeBodyPolicy:
         return torch.as_tensor(x, dtype=torch.float32, device=self.device)
 
     def reset(self):
+        if self.wheel_search is not None:
+            self.wheel_search.reset()
         self.legs.reset_memory()
         self.leg_last = self.tensor(np.zeros(12))
         self.speed = self.tensor([0.0, 0.0])
         self.new_instruction()
 
     def new_instruction(self):
+        self.motion_label = ""
+        if self.wheel_search is not None:
+            self.wheel_search.searching = False
         self.stop_reason = None
         self.command_head = None
         self.idle_pose = None
@@ -234,11 +256,19 @@ class WholeBodyPolicy:
 
     @property
     def needs_image(self):
-        return self.count % VLM_PERIOD == 0 or self.remaining <= 0
+        look_for_wheel = self.wheel_search is not None and (
+            self.wheel_search.searching or self.motion_label in WHEEL_APPROACH
+        )
+        period = 5 if look_for_wheel else VLM_PERIOD
+        return self.count % period == 0 or self.remaining <= 0
 
     @torch.inference_mode()
-    def action(self, rgb, state, last, prompt):
-        if self.needs_image:
+    def action(self, rgb, state, last, prompt, *, wheel_rgb=None, camera=None):
+        fresh = self.needs_image
+        # During a blind sweep the small RGB detector and recurrent gait do all
+        # the work. Refresh SmolVLA at movement decisions and its normal motor rate.
+        searching = self.wheel_search is not None and self.wheel_search.searching
+        if not searching and (self.remaining <= 0 or self.count % VLM_PERIOD == 0):
             self.visual = torch.cat(
                 [self.encoder.vision(rgb[None])[0], self.tensor(color_features(rgb))]
             )
@@ -249,7 +279,7 @@ class WholeBodyPolicy:
             intent, color = box_request(prompt) if self.color_camera else (prompt, None)
             lang = self.encoder.language(intent)[0]
             x = ((torch.cat([z, lang]) - self.dm) / self.ds).clamp(-5, 5)
-            previous = F.one_hot(torch.tensor(self.mode, device=self.device), self.n + 1)
+            previous = self.mode_codes[self.mode]
             logits = self.decision(torch.cat((x, 6 * previous))) + self.prior[self.mode]
             if self.command_head is not None:
                 head = self.command_head
@@ -289,10 +319,42 @@ class WholeBodyPolicy:
             if self.mode == self.n - 1:
                 return None
             self.t = 0
-            self.duration = max(1, int(self.horizons[self.mode].item()))
+            self.duration = int(self.horizons[self.mode])
             self.remaining = self.duration
             if self.command_head is not None:
                 self.stage_name = self.command_head.labels[self.mode].removesuffix("L").removesuffix("R")
+                self.motion_label = self.stage_name
+                if self.wheel_search is not None and self.motion_label == WHEEL_APPROACH[0]:
+                    self.wheel_search.begin()
+        position = st[37:39]
+        search = self.wheel_search
+        if search is not None and self.motion_label in WHEEL_APPROACH:
+            if fresh and wheel_rgb is not None and search.observe(wheel_rgb, camera):
+                self.motion_label = WHEEL_APPROACH[0]
+                self.mode = self.command_head.labels.index(self.motion_label)
+                self.t = 0
+                self.duration = int(self.horizons[self.mode])
+                self.remaining = self.duration
+            if search.searching and search.xy is None:
+                self.stage_name = "Searching for the loose wheel"
+                if search.turn > 5 * math.pi:
+                    self.stop_reason = "I could not see a loose wheel after searching the aisle"
+                    return None
+                velocity, heading = search.steering(st, math.atan2(state[43], state[40]))
+                return self.leg_targets(st, velocity, heading, self.tensor(last[12:]))
+            if search.searching:
+                search.searching = False
+                if self.command_head.names[self.task_index] == "wheel_find":
+                    self.stage_name = "Loose wheel spotted"
+                    return None
+            self.stage_name = self.motion_label
+        if search is not None and search.xy is not None and self.motion_label in WHEEL_RELATIVE:
+            delta = search.target - self.wheel_reference
+            if self.motion_label in ("Clear wheel staging", "Turn along the aisle"):
+                delta = delta.clone()
+                delta[1] = 0
+            position = position - delta
+            z[37:39] = position
         self.t += 1
         self.remaining -= 1
         # A follow-up may start across the hall. Preserve the demonstrated steering
@@ -300,20 +362,13 @@ class WholeBodyPolicy:
         if self.command_head is not None and self.command_head.travel[self.mode] and not self.remaining:
             goal = self.goals[self.mode]
             direction = st[40:49].reshape(3, 3)[:2, 0]
-            if ((goal[:2] - st[37:39]).norm() > 0.12 or
-                    torch.dot(goal[2:], direction) < 0.985):
+            arrived_facing = (
+                search is not None and self.motion_label == WHEEL_APPROACH[0]
+            ) or torch.dot(goal[2:], direction) >= 0.985
+            if (goal[:2] - position).norm() > 0.12 or not arrived_facing:
                 self.remaining = 1
-        phase = min(self.t / self.duration, 1.0)
-        phi = self.tensor(
-            [
-                phase,
-                phase**2,
-                math.sin(phase * math.pi),
-                math.cos(phase * math.pi),
-                math.sin(phase * 2 * math.pi),
-            ]
-        )
-        code = F.one_hot(torch.tensor(self.mode, device=self.device), self.n)
+        phi = self.phases[self.duration][min(self.t, self.duration)]
+        code = self.mode_codes[self.mode, : self.n]
         arm = (
             self.motor(
                 torch.cat((0.10 * ((z - self.am) / self.asc).clamp(-5, 5), 6 * code, 4 * phi))
@@ -325,12 +380,19 @@ class WholeBodyPolicy:
         # Its feedback uses odometry and the IMU at every physics control tick.
         self.speed = 0.85 * self.speed + 0.15 * st[31:33]
         if self.drive is not None:
-            reference = torch.cat((st[37:39], self.speed, code)) @ self.drive
+            reference = torch.cat((position, self.speed, code)) @ self.drive
             v, heading = reference[:2], reference[2:]
         else:  # Existing motor checkpoints predate the learned steering head.
             goal = self.goals[self.mode]
-            v = 1.65 * (goal[:2] - st[37:39]) - 0.58 * self.speed
+            v = 1.65 * (goal[:2] - position) - 0.58 * self.speed
             heading = goal[2:]
+        if search is not None and self.motion_label == WHEEL_APPROACH[0]:
+            relative = st[37:39] - search.target
+            # Hand off smoothly to the learned precision steering near staging.
+            distance = (self.goals[self.mode, :2] - position).norm()
+            mix = ((distance - 0.32) / 0.35).clamp(0, 1)
+            v = torch.lerp(v, search.approach_velocity(relative, self.speed), mix)
+            heading = -relative
         return self.leg_targets(st, v, heading, arm)
 
     def leg_targets(self, st, v, heading, arm):

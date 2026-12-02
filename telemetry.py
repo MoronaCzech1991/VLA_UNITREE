@@ -1,9 +1,31 @@
 """Viewer overlay and CSV telemetry for the simulated task."""
 import csv
-from pathlib import Path
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
 import mujoco as mj
+
+
+@contextmanager
+def native_window(model, data):
+    from mujoco import viewer
+
+    window = viewer.launch_passive(model, data, show_left_ui=True, show_right_ui=True)
+    try:
+        yield window
+    finally:
+        # close() signals MuJoCo's rendering thread asynchronously. Let it release
+        # the model before Python tears down GLFW and its graphics context.
+        window.close()
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                if window.m is None:
+                    break
+            except mj.UnexpectedError:
+                break  # The native viewer has already been destroyed.
+            time.sleep(0.01)
 
 
 class Telemetry:
@@ -19,6 +41,10 @@ class Telemetry:
         self.saved = 0
         self.last = -1.0
         self.start = time.monotonic()
+        self.last_display_frame = -1
+        self.rate_sample = (0., data.time)
+        self.realtime_factor = 0.
+        self.policy_ms = 0.
         self.csv = csv.writer(stream)
         self.box_labels = None
         self.wheel = None
@@ -31,6 +57,8 @@ class Telemetry:
             self.wheel = data.joint("service_wheel_joint").qpos[:3]
             self.fastener = model.equality("wheel_fastener").id
             columns.extend(["wheel_x", "wheel_y", "wheel_z", "wheel_secured"])
+        if mode == "prompt":
+            columns.extend(["realtime_factor", "policy_ms"])
         self.csv.writerow(columns)
         self.stream = stream
 
@@ -60,11 +88,27 @@ class Telemetry:
                 labels += "\nWheel XYZ (m)\nHub fastener"
                 values += "\n" + "  ".join(f"{v:.2f}" for v in self.wheel)
                 values += "\nSecured" if secured else "\nOpen"
+            if self.mode == "prompt":
+                wall, sim = self.rate_sample
+                if self.data.time < sim:
+                    self.rate_sample = (now, self.data.time)
+                    self.realtime_factor = 0.
+                elif now - wall >= .6:
+                    self.realtime_factor = (self.data.time - sim) / (now - wall)
+                    self.rate_sample = (now, self.data.time)
+                row.extend([round(self.realtime_factor, 3), round(self.policy_ms, 2)])
+                labels += "\nSimulation speed\nPolicy tick"
+                values += f"\n{self.realtime_factor:.2f}x real time\n{self.policy_ms:.1f} ms"
             self.csv.writerow(row)
             self.stream.flush()
             self.viewer.set_texts((mj.mjtFontScale.mjFONTSCALE_100,
                                    mj.mjtGridPos.mjGRID_BOTTOMLEFT, labels, values))
-        self.viewer.sync()
+        # The control loop runs at 50 Hz. The spectator window can present at 30 Hz
+        # while the onboard camera, command input and physics keep their own rates.
+        display_frame = int(now * 30)
+        if self.mode != "prompt" or display_frame != self.last_display_frame:
+            self.viewer.sync()
+            self.last_display_frame = display_frame
 
 
 def log_path():

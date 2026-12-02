@@ -29,7 +29,9 @@ env -u LIBGL_ALWAYS_SOFTWARE MUJOCO_GL=egl GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAU
   --assets ~/mujoco-demo/mujoco_menagerie/unitree_g1
 ```
 
-Each launch and **Reset scene** gives the boxes two distinguishable random shades and randomizes their bench positions. The buttons under the head camera show the names in English. If a button says **turquoise**, type **“Pick up the turquoise box.”** Click the button to copy its name. You can also use multiword names such as **sky blue** or **mint green**. The camera must see a clear match before the G1 attempts a grasp.
+Each launch and **Reset scene** places the loose upright wheel at a new clear spot in the aisle. Use **Find the wheel.** to search and wait, **Pick up the wheel.** to search and grasp, or **Mount it on the front axle.** to continue with the wheel already in hand. A green cross shows a wheel detection on the operator’s head-camera display.
+
+The same reset gives the boxes two distinguishable random shades and randomizes their bench positions. The buttons under the head camera show the names in English. If a button says **turquoise**, type **“Pick up the turquoise box.”** Click the button to copy its name. You can also use multiword names such as **sky blue** or **mint green**. The camera must see a clear match before the G1 attempts a grasp.
 
 After each task the G1 balances, keeps its grip and waits for another instruction. The head camera, physics, telemetry and both viewer panels stay live. Type the next command in the same window and press **Enter**. **Wait** tells the robot to hold position. **Pause** freezes the simulation until you send another command. **Reset scene** starts a fresh episode.
 
@@ -40,11 +42,16 @@ To try a sequence with reproducible colors, add `--box-colors turquoise coral --
 | `Walk to the pickup bench.` | The G1 approaches the two boxes. |
 | `Grab the turquoise box.` | It lifts the requested box and holds it while waiting. |
 | `Put it on the output bench.` | It carries the box already in its hand to dispatch. |
+| `Find the wheel.` | The G1 scans with its onboard camera and waits after spotting the loose wheel. |
 | `Pick up the wheel.` | It lifts the floor wheel with both hands. |
 | `Mount it on the front axle.` | It carries that wheel to the white SUV and fits it to the hub. |
 | `Walk to the white SUV.` | It goes to the wheel-fitting station. |
 
-The window displays the current movement and the measured outcome of each task. An unrecognized request displays examples and leaves the G1 holding position. The supported tasks are specific to this workcell.
+**Wheel search.** A convolutional network predicts the loose wheel’s image center and confidence. The search policy turns the G1 and can move into the open aisle after an unsuccessful sweep. It confirms detections across frames. The camera calibration and visible tire outline refine the position for the two-handed pickup. The controller reads the G1’s RGB image, odometry and grasp state. The simulator supplies wheel locations and masks for offline training and scoring. Wheel orientation is upright and the mounting station stays fixed.
+
+![G1 head camera before the wheel enters the image and after the detector locates the loose tire](docs/images/wheel-search.jpg)
+
+The window displays the current movement and the measured outcome of each task. The MuJoCo overlay and CSV report simulation speed relative to wall time and the duration in milliseconds of the latest policy tick. Tick timing includes perception when an image is due. It excludes drawing the camera image and advancing physics. During blind search, the small wheel detector reads the camera at 10 Hz while the gait controller runs at 50 Hz of simulation time. An unrecognized request displays examples and leaves the G1 holding position. The supported tasks are specific to this workcell.
 
 ### Who controls the G1?
 
@@ -86,19 +93,40 @@ The evaluation repeats the same placements with different English instructions, 
 
 In the detailed assembly hall, the bundled checkpoint passed 12 of 12 trials with the native viewer open on CPU. It lifted the requested box in ten runs (3.9–5.7 cm) and left both boxes at rest in two runs where the requested color was absent. One pair of trials asked for brown from the same camera placement with a brown box present and then with a red box in its place.
 
-The live command head passed all 11 held-out English phrasing checks. In one continuous GUI session it handled eight successive instructions, carrying the turquoise box to dispatch, installing the wheel and returning to pick up the coral box. An additional request to open a door left the G1 at its station. No scene reset was used.
+The live command head passed all 13 held-out English phrasing checks. In a continuous GUI test of the randomized scene, the G1 found a wheel that started outside its view, lifted it on the next request, fastened it to the white SUV on the third and waited for another instruction. In a separate test with the loose wheel removed from the aisle, the G1 finished searching, reported it could not see a wheel and left the mounted wheels in place.
 
-In a separate GUI run, the instruction **“Deliver the turquoise box, then fit the wheel on the white car.”** sent the turquoise box to dispatch and secured the wheel at station 04. The coral box stayed on its pickup bench.
+In an earlier test of the fixed wheel placement, the instruction **“Deliver the turquoise box, then fit the wheel on the white car.”** sent the turquoise box to dispatch and secured the wheel at station 04. The coral box stayed on its pickup bench.
+
+### Train and evaluate wheel search
+
+From the same Python environment, collect training and validation frames with different seeds. Both collections open the native viewer.
+
+```bash
+assets=~/mujoco-demo/mujoco_menagerie/unitree_g1
+mkdir -p runs/wheel-training
+python -m training.collect_wheel_views --assets "$assets" --seed 711 --count 1200 --output runs/wheel-training/train.npz
+python -m training.collect_wheel_views --assets "$assets" --seed 1603 --count 240 --output runs/wheel-training/validation.npz
+python -m training.fit_wheel_search --device cuda:0 --train runs/wheel-training/train.npz --validation runs/wheel-training/validation.npz --output runs/wheel-training/wheel-search.npz
+python -m training.evaluate_wheel --assets "$assets" --device cuda:0 --wheel-checkpoint runs/wheel-training/wheel-search.npz
+```
+
+Append `--wheel-checkpoint runs/wheel-training/wheel-search.npz` to the normal `demo.py prompt` command to use your trained weights. With no override, it loads the bundled detector, exploration head and approach head. The evaluation checks initial visibility, search rotation, position error, grasp and lift. Add `--benchmark-scan` to separately measure the time spent on wheel vision on your own GPU. Add `--seeds 4 --move-after-detection` to move the wheel to the other side of the aisle after the first detection and check whether the G1 finds it again.
+
+The detector trained on 1,200 simulated RGB images and used 240 separate views for checkpoint selection. On 240 further images from the updated hall, it located the wheel within four pixels in 149 of 154 visible views, with one detection in 86 views without a visible loose wheel. On 72 accepted close-range views, rim refinement reduced the median floor-position error from 3.9 cm to 2.0 cm. These figures measure this hall, its lighting and its upright tire.
+
+With native MuJoCo physics and both GUI panels open on CPU, the G1 lifted the wheel at six different placements (seeds 42, 73, 4, 2, 45 and 157). The estimated centers were within 0.8–2.0 cm of their measured positions. It turned 90° and 73° to find the two wheels that started outside its head camera. In the relocation test, the wheel moved 3.8 m after first detection. The G1 searched again, turned 99°, estimated the new center within 1.0 cm and lifted the tire to a center height of 0.725 m.
+
+On a CPU benchmark using the initial camera frame from seed 42, ten detector observations took 33 ms. Adding five full-encoder passes to the same observations took 325 ms in total. Both measurements exclude camera rendering, physics and motor control. They compare one simulated second of blind-search perception. The benchmark reports timings for the device you select.
 
 ## Automotive assembly hall
 
 The G1 works beside station 04 of a six-bay SUV assembly line in a 40 m × 18 m hall. The operator can send it to the pickup bench, dispatch a selected box or fit a wheel to the white SUV. The bays include body shells on carriers, wheel-fit and trim stations, overhead inspection lights, suspended air tools, parts carts and a marked logistics aisle.
 
-The wheel at floor level has a grooved tire and split-spoke alloy rim. At station 04 the exposed rotor, caliper and five studs show where it fits. The three-row SUVs have raised roof rails, a long side-window surround, sculpted fenders, LED running lights and a wide horizontal grille. The unfinished vehicles expose their brake hubs for wheel fitting. Select the **wheel_staging**, **wheel_fit_view** or **trim_inspection** camera in the native viewer to inspect them up close. The G1 continues to see through its head camera while you change views.
+The wheel at floor level has a grooved tire and split-spoke alloy rim. At station 04 the exposed rotor, caliper and five studs show where it fits. The three-row SUVs have a curved panoramic roof, tinted transparent windows, three rows of seats, a steering wheel, an interior mirror, recessed bumper vents and a wide grille. The fenders meet the front fascia at a shared edge to keep the paint clear of the chrome and lamp trim. The unfinished vehicles expose their brake hubs for wheel fitting. Select the **wheel_staging**, **wheel_fit_view** or **trim_inspection** camera in the native viewer to inspect them up close. The G1 continues to see through its head camera while you change views.
 
 ![A long-roof silver-blue SUV seen from the inspection bay in MuJoCo](docs/images/trim-inspection.jpg)
 
-![The loose wheel at the pickup station, the exposed brake on the white car and the finished trim on the next vehicle](docs/images/assembly-details.jpg)
+![The loose wheel near the parts cart, the exposed brake on the white car and the finished trim on the next vehicle](docs/images/assembly-details.jpg)
 
 ![Installed wheel on the aisle-facing front hub of the white car with live MuJoCo telemetry](docs/images/wheel-installed.jpg)
 

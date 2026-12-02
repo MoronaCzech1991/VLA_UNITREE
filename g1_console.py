@@ -11,11 +11,19 @@ from box_colors import assign_colors, parse_color
 from command_policy import HELP, WEIGHTS, CommandPolicy
 from command_window import CommandWindow
 from g1_motor import MotorInterface
-from g1_vla import BASE_ID, PROCESSOR_ID, Encoder, WholeBodyPolicy, proprio
+from g1_vla import (
+    BASE_ID,
+    PROCESSOR_ID,
+    WHEEL_APPROACH,
+    Encoder,
+    WholeBodyPolicy,
+    proprio,
+)
 from head_camera import onboard_rgb
-from scenes.assembly_line import WHEEL_START
+from scenes.assembly_line import WHEEL_START, sample_wheel_xy
 from teacher import COLORS, DISPATCH_XY, HALF_BOX, INPUT_Z, OUTPUT_Z, reset
 from walking_delivery import STAND
+from wheel_vision import CHECKPOINT, HEIGHT, WIDTH, WheelSearch
 
 
 def outcome(motor, palette):
@@ -56,7 +64,7 @@ def command_issue(task, color, payload, held_color, secured):
             return "The wheel is already installed. Ask me to deliver the box."
     elif payload and task != "wait" and not (payload == 3 and task == "wheel_fit"):
         return "My hands are occupied. Ask me to deliver the box or fit the held wheel."
-    if secured and task in ("wheel_fit", "wheel_pick", "full"):
+    if secured and task in ("wheel_find", "wheel_fit", "wheel_pick", "full"):
         return "The wheel is already installed. Enter another command."
     return None
 
@@ -121,6 +129,9 @@ def session(args, model, data, renderer, physics, viewer, rng):
                     args.processor or PROCESSOR_ID,
                 )
                 policy = WholeBodyPolicy(args.device, encoder, args.checkpoint)
+                policy.wheel_search = WheelSearch(
+                    args.device, args.wheel_checkpoint or CHECKPOINT
+                )
                 loaded.put(
                     (
                         policy,
@@ -169,9 +180,14 @@ def session(args, model, data, renderer, physics, viewer, rng):
             np.random.SeedSequence(args.seed).spawn(1)[0]
         )
 
+        wheel_rng = np.random.default_rng(np.random.SeedSequence(args.seed).spawn(2)[1])
+        camera_id = model.camera("g1_head_rgb").id
+        fovy = float(model.cam_fovy[camera_id])
+
         def new_world(randomize=True):
             if randomize:
                 reset(model, data, rng)
+            data.joint("service_wheel_joint").qpos[:2] = sample_wheel_xy(wheel_rng)
             palette = assign_colors(model, palette_rng, args.box_colors)
             viewer.box_labels = palette
             swatches = [
@@ -197,6 +213,16 @@ def session(args, model, data, renderer, physics, viewer, rng):
             window.submit()
         while viewer.is_running() and not window.closed:
             start = time.monotonic()
+            pixel = (
+                policy.wheel_search.pixel
+                if command and policy.motion_label in WHEEL_APPROACH
+                else None
+            )
+            window.wheel_marker = (
+                None
+                if pixel is None
+                else ((pixel[0] + 0.5) / WIDTH, (pixel[1] + 0.5) / HEIGHT)
+            )
             event = window.update(rgb)
             if event:
                 action, value = event
@@ -275,7 +301,16 @@ def session(args, model, data, renderer, physics, viewer, rng):
                 state, last = proprio(motor), motor.targets()
                 if command:
                     task, text, color = command
-                    targets = policy.action(rgb[2::5, 2::5], state, last, text)
+                    camera = (
+                        data.cam_xpos[camera_id],
+                        data.cam_xmat[camera_id].reshape(3, 3),
+                        fovy,
+                    )
+                    inference_start = time.monotonic()
+                    targets = policy.action(
+                        rgb[2::5, 2::5], state, last, text, wheel_rgb=rgb, camera=camera
+                    )
+                    viewer.policy_ms = (time.monotonic() - inference_start) * 1000
                     if viewer.stage != policy.stage_name:
                         viewer.stage = policy.stage_name
                         window.status.set(f"{policy.stage_name} · {text}")
@@ -287,7 +322,11 @@ def session(args, model, data, renderer, physics, viewer, rng):
                             held_color = None
                         ticks += 1
                     if targets is None or ticks >= args.steps:
-                        completed = command_completed(motor, palette, task, color)
+                        completed = (
+                            policy.wheel_search.xy is not None
+                            if task == "wheel_find"
+                            else command_completed(motor, palette, task, color)
+                        )
                         result = policy.stop_reason or (
                             "Control step limit reached"
                             if targets is not None
@@ -295,6 +334,12 @@ def session(args, model, data, renderer, physics, viewer, rng):
                             if completed
                             else "Goal not reached"
                         )
+                        if (
+                            completed
+                            and task == "wheel_find"
+                            and policy.stop_reason is None
+                        ):
+                            result = "Loose wheel located in the head camera"
                         viewer.stage = "Waiting for a command"
                         window.status.set(
                             f"{result}. {outcome(motor, palette)}. Enter your next command."
@@ -304,7 +349,10 @@ def session(args, model, data, renderer, physics, viewer, rng):
                         policy.idle_pose = None
                         window.ready()
                 else:
-                    motor.apply(policy.idle(state, last), physics)
+                    inference_start = time.monotonic()
+                    targets = policy.idle(state, last)
+                    viewer.policy_ms = (time.monotonic() - inference_start) * 1000
+                    motor.apply(targets, physics)
                 frame += 1
                 if not np.isfinite(data.qpos).all() or data.qpos[2] < 0.50:
                     paused, command = True, None

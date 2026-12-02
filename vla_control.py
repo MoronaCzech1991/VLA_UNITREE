@@ -4,10 +4,9 @@ from pathlib import Path
 import time
 
 import mujoco as mj
-from mujoco import viewer as native_viewer
 import numpy as np
 
-from telemetry import Telemetry, log_path
+from telemetry import Telemetry, log_path, native_window
 from teacher import (
     COLORS, DESTINATION, ENGLISH_COLORS, HALF_BOX, HAND_OFFSET, OUTPUT_Z,
     Physics, arm, boxes, build, finger_pose, image, reset, run, train,
@@ -249,6 +248,7 @@ def main():
     parser.add_argument("--box-colors", nargs=2, metavar=("COLOR_A", "COLOR_B"),
                         help="Set two box colors in prompt mode (English names, for example turquoise and coral). Default: random on reset.")
     parser.add_argument("--instruction", help="Initial English command. Leave empty to type in the prompt window.")
+    parser.add_argument("--wheel-checkpoint", type=Path, help="Trained head-camera wheel detector and search policy for prompt mode.")
     parser.add_argument("--command-checkpoint", type=Path,
                         help="Live English command and continuation head fitted with training.fit_commands.")
     parser.add_argument("--base-model", type=Path, help="Local copy of the SmolVLA base snapshot")
@@ -297,8 +297,7 @@ def main():
     print(f"Telemetry CSV: {path}", flush=True)
     with path.open("w", newline="", encoding="utf-8") as stream:
         assembly = args.scene == "assembly-line"
-        with native_viewer.launch_passive(model, data, show_left_ui=True,
-                                          show_right_ui=True) as window:
+        with native_window(model, data) as window:
             with window.lock():
                 if assembly:
                     # Free orbit starts at the G1. The named fixed cameras can be
