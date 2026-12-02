@@ -117,6 +117,13 @@ def build(assets, scene="workstation", *, physics_only=False, walking=False):
     if walking:
         from scenes.assembly_line import add_service_wheel
         add_service_wheel(root, physics_only)
+        eq = root.find("equality")
+        for color in COLORS:
+            box = world.find(f"./body[@name='{color}']")
+            add(box, "site", name=f"center_{color}", size=0.001, rgba=[0, 0, 0, 0])
+            for side in ("left", "right"):
+                add(eq, "connect", name=f"grasp_{side}_{color}", site1=f"hand_{side}",
+                    site2=f"center_{color}", active="false", solref=[0.035, 1])
     return mj.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
 
 

@@ -7,32 +7,39 @@ import time
 import mujoco as mj
 import numpy as np
 
+from box_colors import assign_colors
 from command_window import CommandWindow
 from g1_motor import MotorInterface
-from g1_vla import BASE_ID, PROCESSOR_ID, VLM_PERIOD, Encoder, WholeBodyPolicy, proprio
+from g1_vla import BASE_ID, PROCESSOR_ID, Encoder, WholeBodyPolicy, proprio
 from head_camera import onboard_rgb
 from teacher import DISPATCH_XY, HALF_BOX, OUTPUT_Z, reset
 from walking_delivery import STAND
 
 
-def outcome(motor):
+def outcome(motor, palette):
     data = motor.data
-    blue = data.qpos[motor.boxes["azul"] : motor.boxes["azul"] + 3]
-    held = any(color == "azul" for color, _ in motor.held.values())
-    delivered = (
-        np.linalg.norm(blue[:2] - DISPATCH_XY) < 0.12
-        and abs(blue[2] - OUTPUT_Z - HALF_BOX[2]) < 0.025
-    )
-    box = "in hand" if held else ("at dispatch" if delivered else "unheld")
-    wheel = (
-        "secured"
-        if data.eq_active[motor.wheel.fastener]
-        else ("in hands" if motor.wheel.carried else "unsecured")
-    )
-    address = motor.boxes["marrom"]
-    orange_moved = np.linalg.norm(data.qpos[address : address + 3] - motor.orange_start) > 0.04
-    orange = "moved" if orange_moved else "at pickup"
-    return f"Blue box {box} · Wheel {wheel} · Orange box {orange}"
+    held = set(motor.held.values())
+    reports = []
+    for (name, address), color in zip(motor.boxes.items(), palette):
+        xyz = data.qpos[address : address + 3]
+        delivered = (np.linalg.norm(xyz[:2] - DISPATCH_XY) < 0.12
+                     and abs(xyz[2] - OUTPUT_Z - HALF_BOX[2]) < 0.025)
+        location = "in hand" if name in held else ("at dispatch" if delivered else "unheld")
+        reports.append(f"{color} box {location}")
+    wheel = "secured" if data.eq_active[motor.wheel.fastener] else (
+        "in hands" if motor.wheel.carried else "unsecured")
+    return " · ".join([*reports, f"Wheel {wheel}"])
+
+
+def start_robot(model, data, physics, policy):
+    physics.reset_episode()
+    motor = MotorInterface(model, data)
+    data.qpos[0] = -1.55
+    data.qpos[motor.q[:12]] = STAND
+    data.ctrl[motor.act[:12]] = STAND
+    mj.mj_forward(model, data)
+    policy.reset()
+    return motor
 
 
 def session(args, model, data, renderer, physics, viewer, rng):
@@ -71,28 +78,29 @@ def session(args, model, data, renderer, physics, viewer, rng):
             break
         else:
             return
+        if policy.color_camera is None:
+            raise ValueError("The color workcell needs a G1 checkpoint fitted with training.fit_box_colors.")
         print(
             f"SmolVLA encoders + G1 motor adapter on {args.device}; camera: g1_head_rgb", flush=True
         )
 
+        palette_rng = np.random.default_rng(np.random.SeedSequence(args.seed).spawn(1)[0])
+
         def new_world(randomize=True):
             if randomize:
                 reset(model, data, rng)
-            physics.reset_episode()
-            motor = MotorInterface(model, data)
-            data.qpos[0] = -1.55
-            data.qpos[motor.q[:12]] = STAND
-            data.ctrl[motor.act[:12]] = STAND
-            mj.mj_forward(model, data)
-            policy.reset()
+            palette = assign_colors(model, palette_rng, args.box_colors)
+            viewer.box_labels = palette
+            window.show_colors(palette)
+            motor = start_robot(model, data, physics, policy)
             viewer.episode += 1
             viewer.instruction = ""
-            return motor
+            return motor, palette
 
-        motor = new_world(randomize=False)
+        motor, palette = new_world(randomize=False)
         prompt = None
         viewer.stage = "Ready"
-        window.status.set("Ready. Type a command and click Execute.")
+        window.status.set("Ready. Type an English command and click Execute.")
         if queued:
             window.prompt.set(queued)
             window.submit()
@@ -106,7 +114,7 @@ def session(args, model, data, renderer, physics, viewer, rng):
                 if action == "close":
                     return
                 if action == "reset":
-                    motor = new_world()
+                    motor, palette = new_world()
                     rgb = onboard_rgb(renderer, data)
                     prompt = None
                     viewer.stage = "Ready"
@@ -124,13 +132,13 @@ def session(args, model, data, renderer, physics, viewer, rng):
                     ticks = 0
                 window.status.set(viewer.stage if not prompt else f"Executing: {prompt}")
             if prompt:
-                if policy.count % VLM_PERIOD == 0 or policy.remaining <= 0:
+                if policy.needs_image:
                     rgb = onboard_rgb(renderer, data)
                 # The displayed frame is the source of the policy's downsampled RGB input.
                 small = rgb[2::5, 2::5]
                 targets = policy.action(small, proprio(motor), motor.targets(), prompt)
                 if targets is None:
-                    viewer.stage = "Policy stopped"
+                    viewer.stage = policy.stop_reason or "Policy stopped"
                     prompt = None
                 else:
                     motor.apply(targets, physics)
@@ -142,7 +150,7 @@ def session(args, model, data, renderer, physics, viewer, rng):
                         viewer.stage = "Trial ended: control step limit"
                         prompt = None
                 if not prompt:
-                    report = f"{viewer.stage}. {outcome(motor)}"
+                    report = f"{viewer.stage}. {outcome(motor, palette)}"
                     window.status.set(report)
                     print(report, flush=True)
                     rgb = onboard_rgb(renderer, data)

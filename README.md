@@ -2,9 +2,9 @@
 
 ## Give the simulated G1 a command
 
-Start the native MuJoCo viewer and its **VLA commands** window. Type a request, press **Enter** or click **Execute**. The second window shows the RGB image from the camera mounted on the G1 head. Both MuJoCo side panels and the telemetry overlay stay visible. The spectator camera can be moved independently.
+Start the native MuJoCo viewer and its **VLA commands** window. Type a request in English, press **Enter** or click **Execute**. The second window shows the RGB image from the camera mounted on the G1 head. Both MuJoCo side panels and the telemetry overlay stay visible. The spectator camera can be moved independently.
 
-![Command window showing the G1 head camera and a Portuguese command to approach the car](docs/images/g1-vla-console.png)
+![Command window showing the G1 head camera and two color swatches and an English command to deliver a box](docs/images/g1-vla-console.png)
 
 In Windows PowerShell, open Ubuntu:
 
@@ -17,7 +17,7 @@ In Ubuntu, use the existing Python 3.12 environment. Install the model dependenc
 ```bash
 cd ~/VLA_UNITREE && git fetch origin && git switch update-robot &&
 git pull --ff-only origin update-robot && source .venv-vla/bin/activate &&
-uv pip install 'transformers>=5.22,<5.23' 'safetensors>=0.4.3,<1' 'huggingface-hub>=1.31,<3'
+uv pip install 'Pillow>=9' 'py3langid>=0.3,<0.4' 'transformers>=5.22,<5.23' 'safetensors>=0.4.3,<1' 'huggingface-hub>=1.31,<3'
 ```
 
 Launch on the RTX 3060:
@@ -29,23 +29,46 @@ env -u LIBGL_ALWAYS_SOFTWARE MUJOCO_GL=egl GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAU
   --assets ~/mujoco-demo/mujoco_menagerie/unitree_g1
 ```
 
-Try **“Vá até o carro.”**, **“Pegue a caixa azul e segure.”**, **“Deliver the blue box only.”** or **“Entregue a caixa azul e monte a roda no carro branco.”** A new command replaces the active command in the current scene. **Pause** freezes the simulation. **Reset scene** puts the robot and objects back at their starting locations. These four requests describe the training tasks; other instructions and mid-task changes are experimental.
+Each launch and **Reset scene** samples two new 24-bit RGB colors and swaps the workbench positions at random. The buttons below the camera copy the displayed hex codes. For example, if one button shows `#267C94`, type **“Pick up the #267C94 box.”** You can also use a CSS color name, including spaced names such as **“light sky blue”**, or an RGB value such as `rgb(38,124,148)`. The camera must see a distinguishable match on the pickup benches. If it cannot, the robot reports that before grasping. The color buttons describe the scene for the operator. They supply no object identity or location to the policy.
 
-**What runs.** The controller uses the published SmolVLA vision and text encoders, a G1 motor adapter trained on simulated demonstrations, and Unitree’s pretrained recurrent leg decoder. The adapter chooses among learned movements using the instruction, live head-camera features and simulated odometry, joint and grasp feedback. Walking destinations and movement durations were fitted to demonstrations in this hall. Moving the car to a different bay is outside the training conditions. It generates 29 joint targets and two finger-closure targets at each simulated 20 ms control step. The leg decoder stabilizes the gait while tracking the adapter’s learned reference. The simulated hands and wheel hub use geometry-gated attachments. The runtime has no task-route interpreter, demonstration playback or scripted fallback. When the policy stops, the command window reports the measured box and wheel state.
+To compare instructions in exactly the same scene, add `--box-colors blue red --seed 42` to the launch command. Try **“Pick up the blue box.”**, then relaunch with the same options and try **“Pick up the red box.”** Changing the seed varies the placements. **“Deliver the red box only.”**, **“Deliver the red box, then fit the wheel on the white car.”** and **“Walk to the white car.”** are examples of the other supported tasks. Use **Pause** to freeze the simulation. Submitting a new command in a partially completed scene is experimental.
 
-**GPU and download.** The first launch downloads the pinned SmolVLA checkpoint (907 MB) plus tokenizer and configuration files. Later launches use the Hugging Face cache. The encoder parameters occupy about 1.13 GiB in FP32, with additional memory needed by PyTorch, MuJoCo Warp and the viewer. Head-camera policy inference and physics both use the selected CUDA device. [SmolVLA base weights](https://huggingface.co/lerobot/smolvla_base) · [Unitree walking policy](policies/unitree_g1/LICENSE)
+### Who controls the G1?
 
-**Validation.** In CPU MuJoCo using held-out seeds 42 and 73, the blue box started on opposite sides of the pickup bench. In both tests the full Portuguese instruction delivered it to dispatch and secured the wheel on the white car. The orange box stayed at pickup. The car-only and pick-and-hold commands were also tested independently on seed 42. The physical result was measured after the G1 released the wheel and stepped back. The laptop CUDA runtime has not been benchmarked.
+The pretrained SmolVLA encoders process English and the head camera. The box adjective is also encoded as an RGB query. The G1 adapter chooses its next learned movement and issues joint targets for the arms and waist, closures for both hands and steering references for Unitree’s pretrained neural leg controller. The adapter estimates the two visible colors from head-camera pixels and chooses the hand whose estimate best matches the query. These skills were trained for this factory, its two pickup benches and the fixed wheel station. Paths and reaching motions reflect their demonstrations.
 
-**Reproduce the G1 motor adapter.** The offline teacher supplies action and movement labels. The six training seeds start at 120; each seed contains a complete assembly and a car-approach demonstration. Pickup and dispatch instructions reuse labeled prefixes. Train the adapter from the repository root:
+Each box is a 0.6 kg simulated free body. When a VLA-commanded hand closes at its surface, a compliant MuJoCo constraint transmits the load. Opening the hand releases it. The wheel still uses two-hand grasp assistance and an alignment-triggered hub fastener. These mechanics simplify finger contact and installation. The live viewer and telemetry report the final physical state.
+
+**GPU and download.** The first launch downloads the pinned SmolVLA checkpoint (907 MB) plus tokenizer and configuration files. Later launches use the Hugging Face cache. Encoder parameters occupy about 1.13 GiB in FP32, with additional memory for PyTorch, MuJoCo Warp and the viewer. The launch command uses CUDA for policy inference and physics. The RTX 3060 laptop has not been benchmarked with this checkpoint. [SmolVLA base weights](https://huggingface.co/lerobot/smolvla_base) · [Unitree walking policy](policies/unitree_g1/LICENSE)
+
+### Train the robot for these tasks
+
+In the activated Ubuntu environment, from the repository root:
 
 ```bash
-python -m training.collect_motors --assets ~/mujoco-demo/mujoco_menagerie/unitree_g1 --output runs/g1-motors --device cuda:0
-python -m training.embed_motors runs/g1-motors --device cuda:0
-python -m training.fit_g1_adapter runs/g1-motors --output runs/g1-control.npz
+export MUJOCO_GL=egl GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
+unset LIBGL_ALWAYS_SOFTWARE
+bash training/train_colors.sh
 ```
 
-Supply `--checkpoint runs/g1-control.npz` to `demo.py prompt` to test retrained weights. The bundled adapter is the default.
+The script opens the GUI while collecting simulated demonstrations and fitting the camera colors. It runs these four steps:
+
+1. Record six seeds of whole-body joint targets, robot states and onboard RGB. The offline expert demonstrates an assembly and a car approach for each seed. The lift and delivery portions also supply shorter task examples.
+2. Embed the English instructions and camera frames with frozen SmolVLA weights.
+3. Fit the G1 movement decision, steering and motor outputs from those examples. The arm and hand targets come from the simulated expert. Unitree supplies the pretrained leg controller.
+4. Fit the visual pickup head using 640 randomized RGB frames over 20 additional simulated placements. Only training uses object masks as labels. At runtime the color head reads the image from the G1 camera.
+
+The bundled policy is ready to run. To use your own trained checkpoint, append `--checkpoint runs/g1-color-training/control.npz` to the launch command. To measure it on held-out placements with the GUI open, run:
+
+```bash
+python -m training.evaluate_colors --device cuda:0 \
+  --assets ~/mujoco-demo/mujoco_menagerie/unitree_g1 \
+  --checkpoint runs/g1-color-training/control.npz
+```
+
+The evaluation repeats the same placements with different English instructions, tests black, white and random colors, and requests an absent color. A pickup passes only if the requested box rises over 2 cm, the other box moves less than 1 cm, the G1 stays upright and the target remains in the hand when the policy stops.
+
+The published checkpoint passed all nine pickup checks in native CPU MuJoCo, including swapped placements and the absent-color case. The requested box rose 4.5–5.4 cm on successful lifts. A separate command entered in the GUI delivered the requested `#267C94` box and secured the wheel on the white car.
 
 ## Automotive assembly hall
 

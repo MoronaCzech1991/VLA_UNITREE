@@ -11,15 +11,8 @@ from g1_motor import MotorInterface
 from g1_vla import proprio
 from head_camera import onboard_rgb
 from teacher import Physics, build, reset
+from training.viewer import training_view
 from walking_delivery import Delivery, Walker
-
-
-class OfflineViewer:
-    def is_running(self):
-        return True
-
-    def sync(self):
-        pass
 
 
 def collect(args):
@@ -32,6 +25,7 @@ def collect(args):
     walker = Walker(model, data, args.device)
     args.output.mkdir(exist_ok=True, parents=True)
     with (
+        training_view(model, data, args.show) as viewer,
         mj.Renderer(model, height=48, width=64) as head,
         mj.Renderer(model, height=240, width=320) as teacher_cam,
     ):
@@ -41,17 +35,17 @@ def collect(args):
                 if path.exists():
                     continue
                 collect_episode(
-                    model, data, physics, walker, head, teacher_cam, seed, task_name, path
+                    model, data, physics, walker, head, teacher_cam, seed, task_name, path, viewer
                 )
 
 
-def collect_episode(model, data, physics, walker, head, teacher_cam, seed, task_name, path):
+def collect_episode(model, data, physics, walker, head, teacher_cam, seed, task_name, path, viewer):
     reset(model, data, np.random.default_rng(seed))
     physics.reset_episode()
     data.qpos[0] = -1.55
     walker.reset()
     mj.mj_forward(model, data)
-    task = Delivery(model, data, walker, physics, OfflineViewer())
+    task = Delivery(model, data, walker, physics, viewer)
     task.realtime = False
     motor = MotorInterface(model, data)
     frames, observations, actions, stages, goals = [], [], [], [], []
@@ -100,6 +94,7 @@ if __name__ == "__main__":
     parser.add_argument("--assets", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--device", choices=["cpu", "cuda:0"], default="cuda:0")
+    parser.add_argument("--show", action="store_true", help="Display the simulated demonstrations")
     parser.add_argument("--episodes", type=int, default=6)
     parser.add_argument("--seed", type=int, default=120)
     collect(parser.parse_args())

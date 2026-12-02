@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from box_colors import box_request
 from g1_vla import BASE_ID, PROCESSOR_ID, Encoder
 from training.prompts import EXAMPLES
 
@@ -21,7 +22,7 @@ def main():
     encoder = Encoder(args.device, args.base_model, args.processor)
     np.savez(
         args.dataset / "lang.npz",
-        **{p: encoder.language(p).cpu().numpy()[0] for texts in EXAMPLES.values() for p in texts},
+        **{p: encoder.language(box_request(p)[0]).cpu().numpy()[0] for texts in EXAMPLES.values() for p in texts},
     )
     for path in sorted(args.dataset.glob("*-*.npz")):
         dest = path.with_suffix(".features.npy")

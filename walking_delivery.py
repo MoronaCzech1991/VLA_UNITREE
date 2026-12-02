@@ -42,6 +42,11 @@ def configure_leg_servos(root):
         servo.attrib.update(kp=str(kp), kv=str(kd))
 
 
+def expert_velocity(goal, position, speed):
+    """Unclipped world-frame velocity used to label demonstration actions."""
+    return 1.65 * (goal - position) - 0.58 * speed
+
+
 class Walker:
     def __init__(self, model, data, device):
         import torch
@@ -71,11 +76,10 @@ class Walker:
         d = self.data
         rot = d.xmat[self.pelvis].reshape(3, 3)
         yaw = math.atan2(rot[1, 0], rot[0, 0])
-        delta = np.asarray(goal) - d.qpos[:2]
         c, s = math.cos(yaw), math.sin(yaw)
         # Damp the approach velocity before the feet reach a bench or portal.
         self.speed = 0.85 * self.speed + 0.15 * d.qvel[:2]
-        velocity = 1.65 * delta - 0.58 * self.speed
+        velocity = expert_velocity(np.asarray(goal), d.qpos[:2], self.speed)
         local = np.array([c * velocity[0] + s * velocity[1], -s * velocity[0] + c * velocity[1]])
         angle = math.remainder(heading - yaw, 2 * math.pi)
         command = np.clip(
