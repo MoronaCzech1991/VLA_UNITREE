@@ -4,6 +4,12 @@ The factory simulation uses a Volkswagen livery on the Unitree G1 model. A blue 
 
 ![Front and back of the simulated G1, showing the Volkswagen chest badge and wordmarks, rendered in the assembly hall](docs/images/volkswagen-g1.jpg)
 
+## Wheel-fitting presentation for Volkswagen
+
+Digiteq Automotive’s 1-minute 44-second film follows the G1 from its search for a loose wheel to the moment it releases the wheel on the SUV’s front hub. At 00:15, the factory view and the G1’s head camera show the search side by side.
+
+[Download the presentation (MP4, 1080p)](docs/videos/Digiteq_Automotive_Volkswagen_Wheel_Fitting.mp4?raw=true)
+
 ## Give the simulated G1 a command
 
 Start the native MuJoCo viewer and its **VLA commands** window. Type a request in English or choose an example from the editable command field. Press **Enter** or click **Execute**. The second window shows the RGB image from the camera mounted on the G1 head. Both MuJoCo side panels and the telemetry overlay stay visible. The spectator camera can be moved independently. [Robot command list](#robot-commands)
