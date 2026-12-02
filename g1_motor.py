@@ -5,7 +5,7 @@ import math
 import mujoco as mj
 import numpy as np
 
-from teacher import boxes
+from teacher import HALF_BOX, boxes
 from walking_delivery import LEGS, Gripper
 from wheel_fitting import RIM_GRIPS, WheelFitting
 
@@ -47,9 +47,8 @@ class MotorInterface:
         self.wheel = WheelFitting(model, data, self.hands)
         self.held = {}
         self.boxes = boxes(model)
-        orange = self.boxes["marrom"]
-        self.orange_start = data.qpos[orange : orange + 3].copy()
-        self.vel = {s: model.joint("caixa_" + s).dofadr.item() for s in self.boxes}
+        self.couplers = {(side, name): model.equality(f"grasp_{side}_{name}").id
+                         for side in SIDES for name in self.boxes}
 
     def grips(self):
         return [self.data.ctrl[h.fingers[0]] / h.closed[0] for h in self.hands.values()]
@@ -73,36 +72,36 @@ class MotorInterface:
         grip = np.clip(a[-2:], 0, 1)
         for hand, value in zip(self.hands.values(), grip):
             d.ctrl[hand.fingers] = value * hand.closed
-        physics.step()
-        mj.mj_forward(self.model, d)
         # Passive, geometry-gated simulated couplers. The policy controls each hand.
         if self.wheel.carried:
-            self.wheel.follow_hands()
-            if min(grip) < 0.45:
-                if np.linalg.norm(self.wheel.pose[:3] - self.wheel.hub) < 0.035 and abs(
-                    self.wheel.pose[3]
-                ) > math.cos(0.115 / 2):
-                    d.eq_active[self.wheel.fastener] = True
+            # The simulated retainer engages when the rim seats on the hub. Contact
+            # can precede finger opening, especially when balancing under the load.
+            seated = (np.linalg.norm(self.wheel.pose[:3] - self.wheel.hub) < 0.035
+                      and abs(self.wheel.pose[3]) > math.cos(0.115 / 2))
+            if seated:
+                d.eq_active[self.wheel.fastener] = True
+            if seated or min(grip) < 0.45:
                 self.wheel.carried = False
         elif not self.held and not d.eq_active[self.wheel.fastener] and min(grip) > 0.65:
             rim = self.wheel.pose[:3] + RIM_GRIPS
             if np.linalg.norm(d.site_xpos[self.wheel.sites] - rim, axis=1).max() < 0.052:
                 self.wheel.grasp()
         for (side, hand), value in zip(self.hands.items(), grip):
-            if value < 0.45:
-                self.held.pop(side, None)
-            palm = d.site_xpos[hand.site]
+            if value < 0.45 and side in self.held:
+                name = self.held.pop(side)
+                d.eq_active[self.couplers[side, name]] = False
             if value > 0.65 and side not in self.held and not self.wheel.carried:
-                for color, q in self.boxes.items():
-                    offset = d.qpos[q : q + 3] - palm
-                    if np.linalg.norm(offset) < 0.052 and all(
-                        color != stored[0] for stored in self.held.values()
-                    ):
-                        self.held[side] = (color, offset.copy())
+                palm = d.site_xpos[hand.site]
+                for name, q in self.boxes.items():
+                    body = self.model.body(name).id
+                    local = d.xmat[body].reshape(3, 3).T @ (palm - d.qpos[q : q + 3])
+                    gap = np.linalg.norm(np.maximum(np.abs(local) - HALF_BOX, 0.0))
+                    if gap < 0.014 and name not in self.held.values():
+                        self.held[side] = name
+                        d.eq_active[self.couplers[side, name]] = True
                         break
-            if side in self.held:
-                color, offset = self.held[side]
-                q = self.boxes[color]
-                d.qpos[q : q + 3] = palm + offset
-                d.qvel[self.vel[color] : self.vel[color] + 6] = 0
+        physics.step()
         mj.mj_forward(self.model, d)
+        if self.wheel.carried:
+            self.wheel.follow_hands()
+            mj.mj_forward(self.model, d)

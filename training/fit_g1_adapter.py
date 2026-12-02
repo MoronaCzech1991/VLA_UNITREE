@@ -9,6 +9,7 @@ from torch import nn
 
 from g1_vla import ADAPTER, color_features
 from training.prompts import EXAMPLES
+from walking_delivery import expert_velocity
 
 
 def load(p):
@@ -69,7 +70,25 @@ def transition_bias(previous, following, classes):
     return np.log((counts + 1.0) / (peak + 1.0)).clip(-5.0, 0.0)
 
 
-def train(root, output):
+def fit_drive(data, codes):
+    """Distill expert world-frame steering into a movement-conditioned velocity head."""
+    inputs, outputs = [], []
+    for _, (z, _, goal, labels, bounds, end) in data:
+        features = np.zeros((end, 4 + len(codes)), np.float64)
+        features[:, :2] = z[:end, 37:39]  # pelvis odometry
+        speed = np.zeros(2)
+        for i in range(end):
+            speed = 0.85 * speed + 0.15 * z[i, 31:33]
+            features[i, 2:4] = speed
+        for label, a, b in zip(labels, bounds, bounds[1:]):
+            features[a:b, 4 + codes.index(label)] = 1
+        velocity = expert_velocity(goal[:end, :2], features[:, :2], features[:, 2:4])
+        inputs.append(features)
+        outputs.append(np.column_stack((velocity, goal[:end, 2:4])))
+    return np.linalg.lstsq(np.concatenate(inputs), np.concatenate(outputs), rcond=None)[0].astype(np.float32)
+
+
+def train(root, output, device):
     torch.set_num_threads(3)
     torch.manual_seed(430)
     lang = np.load(root / "lang.npz", allow_pickle=False)
@@ -124,7 +143,7 @@ def train(root, output):
         return x.mean(0), x.std(0).clip(0.025)
 
     def tr(x):
-        return torch.tensor(x, dtype=torch.float32)
+        return torch.tensor(x, dtype=torch.float32, device=device)
 
     def norm(x, m, sc):
         return np.clip((x - m) / sc, -5, 5)
@@ -133,15 +152,15 @@ def train(root, output):
     dm, ds = stats(dx)
     oh = np.eye(nc + 1, dtype=np.float32)[lastc]
     dx = tr(np.c_[norm(dx, dm, ds), 6 * oh])
-    dy = torch.tensor(decy)
-    dec = nn.Sequential(nn.Linear(dx.shape[1], 112), nn.SiLU(), nn.Linear(112, nc))
+    dy = torch.tensor(decy, device=device)
+    dec = nn.Sequential(nn.Linear(dx.shape[1], 112), nn.SiLU(), nn.Linear(112, nc)).to(device)
     opt = torch.optim.AdamW(dec.parameters(), lr=0.0022)
     for ep in range(160):
-        for ids in torch.randperm(len(dx)).split(256):
+        for ids in torch.randperm(len(dx), device=device).split(256):
             v = dx[ids] + torch.randn_like(dx[ids]) * 0.04
             # Vary robot posture and camera evidence independently during imitation.
             # The previous learned mode helps disambiguate identical poses before and after a grip.
-            v[:, : len(dm) - 96] *= (torch.rand(len(ids), 1) > 0.25).float()
+            v[:, : len(dm) - 96] *= (torch.rand(len(ids), 1, device=device) > 0.25).float()
             loss = nn.functional.cross_entropy(dec(v), dy[ids])
             opt.zero_grad()
             loss.backward()
@@ -167,18 +186,18 @@ def train(root, output):
         nn.Linear(192, 192),
         nn.SiLU(),
         nn.Linear(192, 19),
-    )
+    ).to(device)
     opt = torch.optim.AdamW(arm.parameters(), lr=0.0014)
     ge = np.stack([np.median(v, axis=0) if v else [0, 0, 1, 0] for v in goals]).astype(np.float32)
     hs = np.array([np.median(v) if v else 1 for v in horizons]).astype(np.float32)
     for ep in range(95):
-        for ix in torch.randperm(len(ay)).split(384):
+        for ix in torch.randperm(len(ay), device=device).split(384):
             v = features[ix].clone()
             n = ax.shape[1]
             # Retain feedback while preventing simple copying of the arms' previous command.
             v[:, :n] += torch.randn_like(v[:, :n]) * 0.07
-            v[:, -(nc + 5 + 31) : -(nc + 5)] *= (torch.rand(len(ix), 1) > 0.55).float()
-            v[:, 12:31] *= (torch.rand(len(ix), 1) > 0.35).float()
+            v[:, -(nc + 5 + 31) : -(nc + 5)] *= (torch.rand(len(ix), 1, device=device) > 0.55).float()
+            v[:, 12:31] *= (torch.rand(len(ix), 1, device=device) > 0.35).float()
             loss = nn.functional.smooth_l1_loss(arm(v), ay[ix])
             opt.zero_grad()
             loss.backward()
@@ -190,6 +209,7 @@ def train(root, output):
         format=3,
         **visual_branches(data, codes),
         prior=transition_bias(lastc, decy, nc),
+        drive=fit_drive(data, codes),
         dm=dm,
         ds=ds,
         am=am,
@@ -198,8 +218,8 @@ def train(root, output):
         ys=ys,
         goals=ge,
         horizons=hs,
-        **{"decision." + k: v.detach().numpy() for k, v in dec.state_dict().items()},
-        **{"motor." + k: v.detach().numpy() for k, v in arm.state_dict().items()},
+        **{"decision." + k: v.detach().cpu().numpy() for k, v in dec.state_dict().items()},
+        **{"motor." + k: v.detach().cpu().numpy() for k, v in arm.state_dict().items()},
     )
     print("SAVED", ep, loss.item(), len(data), nc, flush=True)
 
@@ -208,5 +228,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataset", type=Path)
     parser.add_argument("--output", type=Path, default=ADAPTER)
+    parser.add_argument("--device", choices=("cpu", "cuda:0"), default="cpu")
     options = parser.parse_args()
-    train(options.dataset, options.output)
+    train(options.dataset, options.output, options.device)

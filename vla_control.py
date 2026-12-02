@@ -245,11 +245,33 @@ def main():
     parser.add_argument("--policy-device", choices=["cpu", "cuda"], default="cuda")
     parser.add_argument("--episodes", type=int, default=1)
     parser.add_argument("--steps", type=int, default=None)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--instruction", help="Initial command. Leave empty to type in the prompt window.")
+    parser.add_argument("--seed", type=int, help="Reproduce a scene; prompt mode randomizes each launch by default.")
+    parser.add_argument("--box-colors", nargs=2, metavar=("COLOR_A", "COLOR_B"),
+                        help="Set two box colors in prompt mode (English names, for example turquoise and coral). Default: random on reset.")
+    parser.add_argument("--instruction", help="Initial English command. Leave empty to type in the prompt window.")
+    parser.add_argument("--command-checkpoint", type=Path,
+                        help="Live English command and continuation head fitted with training.fit_commands.")
     parser.add_argument("--base-model", type=Path, help="Local copy of the SmolVLA base snapshot")
     parser.add_argument("--processor", type=Path, help="Local SmolVLM processor and config directory")
     args = parser.parse_args()
+    if args.mode in ("prompt", "run") and args.instruction is not None:
+        from command_language import ENGLISH_HINT, is_english_command
+        if not is_english_command(args.instruction):
+            parser.error(ENGLISH_HINT)
+    if args.box_colors:
+        from box_colors import parse_color
+        try:
+            values = [parse_color(c) for c in args.box_colors]
+            if args.mode != "prompt":
+                parser.error("--box-colors requires prompt mode.")
+            if np.linalg.norm(values[0] - values[1]) < 0.30:
+                parser.error("Choose two visibly different box colors, for example turquoise and coral.")
+        except ValueError as exc:
+            parser.error(str(exc))
+    if args.mode != "prompt" and args.seed is None:
+        args.seed = 42
+    if args.seed is not None and args.seed < 0:
+        parser.error("--seed must be nonnegative.")
     if args.device is None:
         args.device = "cuda:0" if args.mode == "prompt" else "cpu"
     if args.mode == "prompt" and args.scene != "assembly-line":

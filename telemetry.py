@@ -20,9 +20,13 @@ class Telemetry:
         self.last = -1.0
         self.start = time.monotonic()
         self.csv = csv.writer(stream)
+        self.box_labels = None
         self.wheel = None
         columns = ["elapsed_s", "episode", "stage", "instruction", "saved",
                    "blue_x", "blue_y", "blue_z", "brown_x", "brown_y", "brown_z"]
+        if mode == "prompt":
+            columns[5:11] = [f"box_{n}_{axis}" for n in ("a", "b") for axis in "xyz"]
+            columns.extend(["box_a_color", "box_b_color"])
         if mj.mj_name2id(model, mj.mjtObj.mjOBJ_JOINT, "service_wheel_joint") >= 0:
             self.wheel = data.joint("service_wheel_joint").qpos[:3]
             self.fastener = model.equality("wheel_fastener").id
@@ -41,7 +45,11 @@ class Telemetry:
             row = [round(now, 3), self.episode, self.stage, self.instruction,
                    self.saved, *blue, *brown]
             second_color = "Orange" if self.wheel is not None else "Brown"
-            labels = f"Mode\nPhysics\nEpisode\nStage\nSaved demos\nInstruction\nBlue XYZ (m)\n{second_color} XYZ (m)"
+            first_color = "Blue"
+            if self.mode == "prompt":
+                first_color, second_color = self.box_labels or ("A", "B")
+                row.extend(self.box_labels or ("", ""))
+            labels = f"Mode\nPhysics\nEpisode\nStage\nSaved demos\nInstruction\n{first_color} XYZ (m)\n{second_color} XYZ (m)"
             values = "\n".join([self.mode, self.device, str(self.episode), self.stage,
                                 str(self.saved), self.instruction,
                                 "  ".join(f"{v:.2f}" for v in blue),

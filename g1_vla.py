@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from box_colors import box_request
 from walking_delivery import STAND, WEIGHTS
 
 ROOT = Path(__file__).parent
@@ -132,7 +133,7 @@ class WholeBodyPolicy:
     def __init__(self, device, encoder, adapter=None):
         self.encoder, self.device = encoder, device
         with np.load(adapter or ADAPTER, allow_pickle=False) as w:
-            if w["format"].item() not in (2, 3):
+            if w["format"].item() not in (2, 3, 4):
                 raise ValueError("Incompatible whole-body motor weights")
             self.n = len(w["goals"])
             self.decision = nn.Sequential(
@@ -157,6 +158,14 @@ class WholeBodyPolicy:
                 w["prior"] if "prior" in w else np.zeros((self.n + 1, self.n), np.float32),
                 device=device,
             )
+            self.drive = torch.as_tensor(w["drive"], device=device) if "drive" in w else None
+            self.color_appearance = self.tensor(w["color_appearance"]) if "color_appearance" in w else None
+            self.color_camera = None
+            if w["format"].item() == 4:
+                self.color_camera = (
+                    torch.as_tensor(w["color_pixels"], device=device),
+                    torch.as_tensor(w["color_calibration"], device=device),
+                )
             self.visual_choices = {}
             if "visual_pairs" in w:
                 for pair, row in zip(w["visual_pairs"], w["visual_weights"]):
@@ -166,6 +175,25 @@ class WholeBodyPolicy:
         self.legs = torch.jit.load(str(WEIGHTS), map_location=device).eval()
         self.stand = torch.as_tensor(STAND, dtype=torch.float32, device=device)
         self.reset()
+
+    def match_rendered_color(self, pixels, query):
+        """Compare learned lit and shaded appearances with both live camera regions."""
+        if self.color_appearance is None:
+            return None
+        table = self.color_appearance
+        coord = query * (table.shape[1] - 1)
+        lo = coord.long().clamp(max=table.shape[1] - 2)
+        channels = torch.arange(3, device=query.device)
+        low = table[:, lo, :, channels].permute(1, 2, 0)
+        high = table[:, lo + 1, :, channels].permute(1, 2, 0)
+        shades = torch.lerp(low, high, coord - lo)
+        errors = (pixels[:, :, None, :] - shades[:, None, :, :]).norm(dim=-1).amin(dim=2)
+        # Require a patch on one bench and a clear lead over the other bench.
+        votes = (errors <= 0.065).float().mean(dim=1)
+        best = int(votes.argmax().item())
+        if votes[best] >= 0.22 and votes[best] - votes[1 - best] >= 0.17:
+            return best
+        return None
 
     def tensor(self, x):
         return torch.as_tensor(x, dtype=torch.float32, device=self.device)
@@ -177,14 +205,40 @@ class WholeBodyPolicy:
         self.new_instruction()
 
     def new_instruction(self):
+        self.stop_reason = None
+        self.command_head = None
+        self.idle_pose = None
         self.mode = self.n
         self.t = 0
         self.count = 0
         self.remaining = 0
 
+    def begin_command(self, command_head, intent, payload):
+        """Restart the task decoder while preserving the current gait and joints."""
+        self.new_instruction()
+        self.command_head = command_head
+        self.task_index = command_head.names.index(intent)
+        self.payload = payload
+        self.stage_name = "Starting"
+
+    @torch.inference_mode()
+    def idle(self, state, last):
+        st = self.tensor(state)
+        rot = st[40:49].reshape(3, 3)
+        if self.idle_pose is None:
+            self.idle_pose = (st[37:39].clone(), rot[:2, 0].clone())
+        xy, heading = self.idle_pose
+        self.speed = 0.85 * self.speed + 0.15 * st[31:33]
+        velocity = 1.65 * (xy - st[37:39]) - 0.58 * self.speed
+        return self.leg_targets(st, velocity, heading, self.tensor(last[12:]))
+
+    @property
+    def needs_image(self):
+        return self.count % VLM_PERIOD == 0 or self.remaining <= 0
+
     @torch.inference_mode()
     def action(self, rgb, state, last, prompt):
-        if self.count % VLM_PERIOD == 0 or self.remaining <= 0:
+        if self.needs_image:
             self.visual = torch.cat(
                 [self.encoder.vision(rgb[None])[0], self.tensor(color_features(rgb))]
             )
@@ -192,23 +246,63 @@ class WholeBodyPolicy:
         st = self.tensor(state)
         z = torch.cat([st, self.visual, self.tensor(last)])
         if self.remaining <= 0:
-            lang = self.encoder.language(prompt)[0]
+            intent, color = box_request(prompt) if self.color_camera else (prompt, None)
+            lang = self.encoder.language(intent)[0]
             x = ((torch.cat([z, lang]) - self.dm) / self.ds).clamp(-5, 5)
             previous = F.one_hot(torch.tensor(self.mode, device=self.device), self.n + 1)
             logits = self.decision(torch.cat((x, 6 * previous))) + self.prior[self.mode]
+            if self.command_head is not None:
+                head = self.command_head
+                evidence = (head.entry(self.task_index, self.payload, st) if self.mode == self.n
+                            else head.transitions[self.task_index, self.mode])
+                if not evidence.any():
+                    self.stop_reason = "This movement was not demonstrated from the current grasp."
+                    return None
+                logits = logits.masked_fill(evidence == 0, -torch.inf)
             self.mode = logits.argmax().item()
             if self.mode in self.visual_choices:
                 # The movement family was selected by the VLA. Disambiguate its hand from live RGB.
                 choices, weights = self.visual_choices[self.mode]
-                score = weights[:-1] @ self.visual[-6:] + weights[-1]
-                self.mode = choices[int((score > 0).item())]
+                if self.color_camera:
+                    if color is None:
+                        self.stop_reason = "Use an English color name, for example: Pick up the sky blue box."
+                        return None
+                    support, calibration = self.color_camera
+                    pixels = self.tensor(rgb.copy()).reshape(-1, 3) / 255.0
+                    levels = self.tensor([0.2, 0.5, 0.8, 0.93])
+                    pooled = torch.quantile(pixels[support], levels, dim=1).transpose(0, 1).reshape(2, -1)
+                    features = torch.cat((pooled, pooled.square(), torch.ones_like(pooled[:, :1])), 1)
+                    # Compare the requested RGB against colors estimated from the current head image.
+                    estimates = torch.einsum("ai,aic->ac", features, calibration).clamp(0, 1)
+                    query = self.tensor(color)
+                    distances = (estimates - query).norm(dim=1)
+                    nearest = int(distances.argmin().item())
+                    if distances[nearest] > 0.19 or abs(distances[0] - distances[1]) < 0.045:
+                        nearest = self.match_rendered_color(pixels[support], query)
+                        if nearest is None:
+                            self.stop_reason = "No clear match for that box color in the head camera"
+                            return None
+                    self.mode = choices[nearest]
+                else:
+                    score = weights[:-1] @ self.visual[-6:] + weights[-1]
+                    self.mode = choices[int((score > 0).item())]
             if self.mode == self.n - 1:
                 return None
             self.t = 0
             self.duration = max(1, int(self.horizons[self.mode].item()))
             self.remaining = self.duration
+            if self.command_head is not None:
+                self.stage_name = self.command_head.labels[self.mode].removesuffix("L").removesuffix("R")
         self.t += 1
         self.remaining -= 1
+        # A follow-up may start across the hall. Preserve the demonstrated steering
+        # until the chassis reaches the learned destination before starting the grasp.
+        if self.command_head is not None and self.command_head.travel[self.mode] and not self.remaining:
+            goal = self.goals[self.mode]
+            direction = st[40:49].reshape(3, 3)[:2, 0]
+            if ((goal[:2] - st[37:39]).norm() > 0.12 or
+                    torch.dot(goal[2:], direction) < 0.985):
+                self.remaining = 1
         phase = min(self.t / self.duration, 1.0)
         phi = self.tensor(
             [
@@ -229,13 +323,21 @@ class WholeBodyPolicy:
         )
         # The VLA-selected tracking reference conditions a recurrent neural leg head.
         # Its feedback uses odometry and the IMU at every physics control tick.
-        goal = self.goals[self.mode]
+        self.speed = 0.85 * self.speed + 0.15 * st[31:33]
+        if self.drive is not None:
+            reference = torch.cat((st[37:39], self.speed, code)) @ self.drive
+            v, heading = reference[:2], reference[2:]
+        else:  # Existing motor checkpoints predate the learned steering head.
+            goal = self.goals[self.mode]
+            v = 1.65 * (goal[:2] - st[37:39]) - 0.58 * self.speed
+            heading = goal[2:]
+        return self.leg_targets(st, v, heading, arm)
+
+    def leg_targets(self, st, v, heading, arm):
         rot = st[40:49].reshape(3, 3)
         yaw = torch.atan2(rot[1, 0], rot[0, 0])
         c, s = torch.cos(yaw), torch.sin(yaw)
-        self.speed = 0.85 * self.speed + 0.15 * st[31:33]
-        v = 1.65 * (goal[:2] - st[37:39]) - 0.58 * self.speed
-        angle = torch.atan2(goal[3], goal[2]) - yaw
+        angle = torch.atan2(heading[1], heading[0]) - yaw
         angle = torch.atan2(torch.sin(angle), torch.cos(angle))
         cmd = torch.stack(
             (
