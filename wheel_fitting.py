@@ -53,6 +53,16 @@ class WheelFitting:
                 return False
         return True
 
+    def grasp(self):
+        contacts = self.data.site_xpos[self.sites].copy() - self.pose[:3]
+        errors = np.linalg.norm(contacts - RIM_GRIPS, axis=1)
+        if max(errors) > 0.052:
+            raise RuntimeError(f"Missed tire grip. Left/right error in metres: {errors.round(3)}")
+        self.grip_angle = span_angle(contacts)
+        self.local_center = contacts.mean(axis=0)
+        self.carried = True
+        return contacts
+
     def install(self, task):
         floor = self.pose[:3].copy()
         if not self.lower_arms(task, "Stow hands after box delivery"):
@@ -76,13 +86,7 @@ class WheelFitting:
             return False
         if not self.reach(task, "Grasp wheel with both hands", floor, 65, 0.82, RIM_GRIPS):
             return False
-        contacts = self.data.site_xpos[self.sites].copy() - self.pose[:3]
-        errors = np.linalg.norm(contacts - RIM_GRIPS, axis=1)
-        if max(errors) > 0.052:
-            raise RuntimeError(f"Missed tire grip. Left/right error in metres: {errors.round(3)}")
-        self.grip_angle = span_angle(contacts)
-        self.local_center = contacts.mean(axis=0)
-        self.carried = True
+        contacts = self.grasp()
         if not self.reach(task, "Lift the wheel", floor + [0, 0, 0.40], 60, 0.82, contacts):
             return False
 

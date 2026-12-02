@@ -1,5 +1,52 @@
 # Unitree G1 simulation and vision-language-action experiments
 
+## Give the simulated G1 a command
+
+Start the native MuJoCo viewer and its **VLA commands** window. Type a request, press **Enter** or click **Execute**. The second window shows the RGB image from the camera mounted on the G1 head. Both MuJoCo side panels and the telemetry overlay stay visible. The spectator camera can be moved independently.
+
+![Command window showing the G1 head camera and a Portuguese command to approach the car](docs/images/g1-vla-console.png)
+
+In Windows PowerShell, open Ubuntu:
+
+```powershell
+wsl -d Ubuntu-MuJoCo --cd ~
+```
+
+In Ubuntu, use the existing Python 3.12 environment. Install the model dependencies once:
+
+```bash
+cd ~/VLA_UNITREE && git fetch origin && git switch update-robot &&
+git pull --ff-only origin update-robot && source .venv-vla/bin/activate &&
+uv pip install 'transformers>=5.22,<5.23' 'safetensors>=0.4.3,<1' 'huggingface-hub>=1.31,<3'
+```
+
+Launch on the RTX 3060:
+
+```bash
+cd ~/VLA_UNITREE &&
+env -u LIBGL_ALWAYS_SOFTWARE MUJOCO_GL=egl GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA \
+  .venv-vla/bin/python -u demo.py prompt --scene assembly-line --device cuda:0 \
+  --assets ~/mujoco-demo/mujoco_menagerie/unitree_g1
+```
+
+Try **“Vá até o carro.”**, **“Pegue a caixa azul e segure.”**, **“Deliver the blue box only.”** or **“Entregue a caixa azul e monte a roda no carro branco.”** A new command replaces the active command in the current scene. **Pause** freezes the simulation. **Reset scene** puts the robot and objects back at their starting locations. These four requests describe the training tasks; other instructions and mid-task changes are experimental.
+
+**What runs.** The controller uses the published SmolVLA vision and text encoders, a G1 motor adapter trained on simulated demonstrations, and Unitree’s pretrained recurrent leg decoder. The adapter chooses among learned movements using the instruction, live head-camera features and simulated odometry, joint and grasp feedback. Walking destinations and movement durations were fitted to demonstrations in this hall. Moving the car to a different bay is outside the training conditions. It generates 29 joint targets and two finger-closure targets at each simulated 20 ms control step. The leg decoder stabilizes the gait while tracking the adapter’s learned reference. The simulated hands and wheel hub use geometry-gated attachments. The runtime has no task-route interpreter, demonstration playback or scripted fallback. When the policy stops, the command window reports the measured box and wheel state.
+
+**GPU and download.** The first launch downloads the pinned SmolVLA checkpoint (907 MB) plus tokenizer and configuration files. Later launches use the Hugging Face cache. The encoder parameters occupy about 1.13 GiB in FP32, with additional memory needed by PyTorch, MuJoCo Warp and the viewer. Head-camera policy inference and physics both use the selected CUDA device. [SmolVLA base weights](https://huggingface.co/lerobot/smolvla_base) · [Unitree walking policy](policies/unitree_g1/LICENSE)
+
+**Validation.** In CPU MuJoCo using held-out seeds 42 and 73, the blue box started on opposite sides of the pickup bench. In both tests the full Portuguese instruction delivered it to dispatch and secured the wheel on the white car. The orange box stayed at pickup. The car-only and pick-and-hold commands were also tested independently on seed 42. The physical result was measured after the G1 released the wheel and stepped back. The laptop CUDA runtime has not been benchmarked.
+
+**Reproduce the G1 motor adapter.** The offline teacher supplies action and movement labels. The six training seeds start at 120; each seed contains a complete assembly and a car-approach demonstration. Pickup and dispatch instructions reuse labeled prefixes. Train the adapter from the repository root:
+
+```bash
+python -m training.collect_motors --assets ~/mujoco-demo/mujoco_menagerie/unitree_g1 --output runs/g1-motors --device cuda:0
+python -m training.embed_motors runs/g1-motors --device cuda:0
+python -m training.fit_g1_adapter runs/g1-motors --output runs/g1-control.npz
+```
+
+Supply `--checkpoint runs/g1-control.npz` to `demo.py prompt` to test retrained weights. The bundled adapter is the default.
+
 ## Automotive assembly hall
 
 The G1 delivers a blue parts box, then installs a wheel on the white car at station 04 of a six-bay assembly line in a 40 m × 18 m hall. The bays include body shells on carriers, wheel-fit and trim stations, overhead inspection lights, suspended air tools, parts carts and a marked logistics aisle.
@@ -10,7 +57,7 @@ The G1 delivers a blue parts box, then installs a wheel on the white car at stat
 
 ![View across the six-bay assembly hall and its line-side parts racks](docs/images/line-overview.jpg)
 
-### Launch the live demo from Windows
+### Launch the scripted preview from Windows
 
 In **Windows PowerShell**, open the project distribution:
 
@@ -36,7 +83,7 @@ The native MuJoCo viewer opens with both side panels and live telemetry. Each ep
 
 The camera follows the G1 by default and switches to a close view of the installed wheel at the end. Use **]** to cycle through fixed views or **Esc** for free orbit. The window stays open for inspection. The overlay and the CSV under `runs/` show the current stage, object positions and whether the hub fastener is open or secured.
 
-**How the preview is controlled.** Unitree’s pretrained recurrent walking policy, `motion.pt`, commands twelve leg joints at 50 Hz. The CUDA launch runs the policy and MuJoCo Warp physics on the GPU. A scripted task controller locates the blue box in the RGB image, navigates to the known wheel staging area and hub, and uses arm inverse kinematics and assisted grasps. A simulated fastener holds the aligned wheel after release. The wheel-fitting task does not use a VLA checkpoint. [Unitree policy and configuration](https://github.com/unitreerobotics/unitree_rl_gym/tree/276801e46c5d433564f24658bac64f254b7d2d4b/deploy) · [Bundled policy license](policies/unitree_g1/LICENSE)
+**How the preview is controlled.** Unitree’s pretrained recurrent walking policy, `motion.pt`, commands twelve leg joints at 50 Hz. The CUDA launch runs the policy and MuJoCo Warp physics on the GPU. A scripted task controller locates the blue box in the RGB image, navigates to the known wheel staging area and hub, and uses arm inverse kinematics and assisted grasps. A simulated fastener holds the aligned wheel after release. In this preview the task sequence is scripted. For learned whole-body control, launch the command window with the `prompt` command above. [Unitree policy and configuration](https://github.com/unitreerobotics/unitree_rl_gym/tree/276801e46c5d433564f24658bac64f254b7d2d4b/deploy) · [Bundled policy license](policies/unitree_g1/LICENSE)
 
 For fixed-base demonstration recording or trained SmolVLA inference, add `--scene assembly-line` to the existing `demo.py collect` or `demo.py run` commands below. Use a fresh dataset path for factory recordings. An existing checkpoint may need additional training on factory images. The `workstation` scene is the default when you omit `--scene`.
 
@@ -48,6 +95,7 @@ For fixed-base demonstration recording or trained SmolVLA inference, add `--scen
 
 | Workflow | Controller | Task and viewer |
 | --- | --- | --- |
+| Assembly hall, `prompt` | SmolVLA encoders and learned G1 whole-body motor head | Free-text control in a native command window with live onboard RGB |
 | Assembly hall, `preview` | Unitree G1 recurrent leg policy plus task controller | Deliver the blue box, then pick up and fit the wheel on the white car, native GUI with telemetry |
 | MuJoCo workstation, `collect` | Scripted demonstration teacher | Fixed-base G1 transfers boxes, native MuJoCo GUI and live telemetry |
 | MuJoCo workstation, `run` | Fine-tuned SmolVLA | Fixed-base box transfer, native MuJoCo GUI |

@@ -70,6 +70,11 @@ def build(assets, scene="workstation", *, physics_only=False, walking=False):
         from walking_delivery import configure_leg_servos
 
         configure_leg_servos(root)
+        if not physics_only:
+            torso = pelvis.find(".//body[@name='torso_link']")
+            add(torso, "camera", name="g1_head_rgb", pos=[0.085, 0, 0.41],
+                xyaxes=[0, -1, 0, 0.50, 0, 0.8660254], fovy=84)
+
     for side in ("left", "right"):
         wrist = pelvis.find(f".//body[@name='{side}_wrist_yaw_link']")
         # On the mobile model, target the space between the palm and curled fingers.

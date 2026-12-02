@@ -1,4 +1,4 @@
-"""Preview the G1, collect demonstrations, or run a trained SmolVLA checkpoint."""
+"""Run the G1 factory command window, preview a scene, collect data or evaluate a policy."""
 import argparse
 from pathlib import Path
 import time
@@ -236,25 +236,35 @@ def rollout(args, model, data, renderer, robot, physics, viewer, rng):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["preview", "collect", "run"])
+    parser.add_argument("mode", choices=["preview", "collect", "run", "prompt"])
     parser.add_argument("--scene", choices=["workstation", "assembly-line"], default="workstation")
     parser.add_argument("--assets", required=True, type=Path)
     parser.add_argument("--dataset", type=Path, default=Path("runs/g1-boxes"))
-    parser.add_argument("--checkpoint", help="Path or repo ID of a fine-tuned G1 SmolVLA checkpoint")
-    parser.add_argument("--device", choices=["cpu", "cuda:0"], default="cpu", help="Physics device")
+    parser.add_argument("--checkpoint", help="Fine-tuned SmolVLA for run, or an optional local G1 motor adapter for prompt")
+    parser.add_argument("--device", choices=["cpu", "cuda:0"], help="Physics device; prompt also runs the policy here (default: cuda:0 for prompt, cpu otherwise)")
     parser.add_argument("--policy-device", choices=["cpu", "cuda"], default="cuda")
     parser.add_argument("--episodes", type=int, default=1)
-    parser.add_argument("--steps", type=int, default=280)
+    parser.add_argument("--steps", type=int, default=None)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--instruction", default="Pick up the blue box and place it on the output bench.")
+    parser.add_argument("--instruction", help="Initial command. Leave empty to type in the prompt window.")
+    parser.add_argument("--base-model", type=Path, help="Local copy of the SmolVLA base snapshot")
+    parser.add_argument("--processor", type=Path, help="Local SmolVLM processor and config directory")
     args = parser.parse_args()
+    if args.device is None:
+        args.device = "cuda:0" if args.mode == "prompt" else "cpu"
+    if args.mode == "prompt" and args.scene != "assembly-line":
+        parser.error("prompt requires --scene assembly-line")
+    if args.steps is None:
+        args.steps = 6500 if args.mode == "prompt" else 280
+    if args.mode != "prompt" and args.instruction is None:
+        args.instruction = "Pick up the blue box and place it on the output bench."
     if args.mode == "run" and not args.checkpoint:
         parser.error("run requires --checkpoint with a trained G1 SmolVLA policy.")
     if args.steps < 1 or args.episodes < 1:
         parser.error("--steps and --episodes must be positive.")
     if not (args.assets / "g1_with_hands.xml").is_file():
         parser.error("--assets must point to the unitree_g1 directory containing g1_with_hands.xml.")
-    walking = args.mode == "preview" and args.scene == "assembly-line"
+    walking = args.mode in ("preview", "prompt") and args.scene == "assembly-line"
     model = build(args.assets, args.scene, walking=walking)
     data = mj.MjData(model)
     rng = np.random.default_rng(args.seed)
@@ -291,6 +301,15 @@ def main():
                 if assembly and args.device == "cuda:0":
                     dynamics = build(args.assets, physics_only=True, walking=walking)
                 physics = Physics(model, data, args.device, dynamics_model=dynamics, walking=walking)
+                if args.mode == "prompt":
+                    from g1_console import session
+                    session(args, model, data, renderer, physics, viewer, rng)
+                    viewer.stage = "Command window closed"
+                    print("Close the MuJoCo viewer to exit.", flush=True)
+                    while viewer.is_running():
+                        viewer.sync()
+                        time.sleep(.03)
+                    return
                 execute = {"preview": preview, "collect": collect, "run": rollout}[args.mode]
                 if walking:
                     from walking_delivery import deliver

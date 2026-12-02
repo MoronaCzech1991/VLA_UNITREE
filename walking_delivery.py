@@ -155,6 +155,8 @@ class Delivery:
         self.heading = 0.0
         self.box_hand = None
         self.held = False
+        self.realtime = True
+        self.motor_observer = None
         self.ik = mj.MjData(model)
 
     def set_stage(self, label):
@@ -169,6 +171,8 @@ class Delivery:
         self.walker.drive(self.goal, self.heading)
         for hand, target, grip in commands:
             hand.command(m, d, self.ik, target, grip)
+        if self.motor_observer is not None:
+            self.motor_observer()
         self.physics.step()
         mj.mj_forward(m, d)
         if self.held:
@@ -185,7 +189,8 @@ class Delivery:
         ):
             raise RuntimeError(f"G1 lost balance during {self.viewer.stage}.")
         self.viewer.sync()
-        time.sleep(max(0.0, 0.02 - (time.monotonic() - start)))
+        if self.realtime:
+            time.sleep(max(0.0, 0.02 - (time.monotonic() - start)))
         return True
 
     def navigate(self, label, xy, heading):
