@@ -1,5 +1,39 @@
 # Unitree G1 simulation and vision-language-action experiments
 
+## Automotive assembly hall
+
+The G1 works at a box-transfer bench beside a six-bay vehicle assembly line in a 40 m × 18 m hall. The bays include body shells on carriers, wheel-fit and trim stations, overhead inspection lights, suspended air tools, parts carts and a marked logistics aisle.
+
+![The Unitree G1 lifting a blue box beside cars on the final assembly line](docs/images/station-view.jpg)
+
+![View across the six-bay assembly hall and its line-side parts racks](docs/images/line-overview.jpg)
+
+### Launch the live demo from Windows
+
+In **Windows PowerShell**, open the project distribution:
+
+```powershell
+wsl -d Ubuntu-MuJoCo --cd ~
+```
+
+When the **Ubuntu** prompt appears, paste this block. It uses the existing Python environment and local G1 assets:
+
+```bash
+cd ~/VLA_UNITREE && git fetch origin && git switch update-robot &&
+git pull --ff-only origin update-robot && source .venv-vla/bin/activate &&
+env -u LIBGL_ALWAYS_SOFTWARE MUJOCO_GL=egl GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA \
+  python -u demo.py preview --scene assembly-line --device cuda:0 \
+  --assets ~/mujoco-demo/mujoco_menagerie/unitree_g1 --episodes 2
+```
+
+The native MuJoCo window opens at the G1. After physics initialization and RGB calibration, the scripted teacher automatically transfers the blue box, then the brown one. The robot uses its articulated hands, fixed base and assisted grasp. The vehicles and line equipment are static scenery. Preview writes the usual telemetry CSV and requires only the simulation dependencies.
+
+Press **]** to cycle through the station, hall overview, inspection aisle and overhead policy camera. Press **Esc** for free orbit. Changing the viewer angle leaves the policy input on the overhead camera. Close the window to exit.
+
+For recording or trained SmolVLA inference, add `--scene assembly-line` to the existing `demo.py collect` or `demo.py run` commands below. Use a fresh dataset path for factory recordings. An existing checkpoint may need additional training on factory images. The `workstation` scene is the default when you omit `--scene`.
+
+## Original workstation
+
 ![Unitree G1 beside the output bench in MuJoCo, with a completed box transfer and live CUDA telemetry](docs/images/g1-mujoco-workstation.png)
 
 *MuJoCo workstation in `collect` mode after a successful box transfer. The overlay shows CUDA physics, the task instruction, and the recorded demonstration count.*
@@ -16,7 +50,7 @@
 From an existing checkout with the Python environment and Menagerie assets installed:
 
 ```bash
-cd ~/VLA_UNITREE && git pull --ff-only origin main && source .venv-vla/bin/activate &&
+cd ~/VLA_UNITREE && git pull --ff-only && source .venv-vla/bin/activate &&
 env -u LIBGL_ALWAYS_SOFTWARE MUJOCO_GL=egl GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA \
   python -u demo.py collect --assets ~/mujoco-demo/mujoco_menagerie/unitree_g1 \
   --device cuda:0 --episodes 1 --dataset "runs/g1-preview-$(date +%s)"
@@ -77,7 +111,7 @@ In `run` mode, a trained **SmolVLA checkpoint** receives the RGB camera image, r
 
 ```bash
 cd ~/VLA_UNITREE
-git pull --ff-only origin main
+git pull --ff-only
 uv venv --python 3.12 .venv-vla
 source .venv-vla/bin/activate
 uv pip install -r requirements.txt "lerobot[smolvla,training]==0.7.0"

@@ -24,25 +24,7 @@ def add(parent, tag, **attributes):
     })
 
 
-def build(assets):
-    root = ET.parse(assets / "g1_with_hands.xml").getroot()
-    compiler = root.find("compiler")
-    compiler.set("meshdir", str((assets / compiler.get("meshdir", "assets")).resolve()))
-    root.find("option").set("timestep", "0.005")
-    world = root.find("worldbody")
-    pelvis = world.find("./body[@name='pelvis']")
-    pelvis.remove(pelvis.find("freejoint"))
-    root.remove(root.find("keyframe"))
-    # The fixed-base demonstration uses collision layers for the box and worktops.
-    for geom in pelvis.iter("geom"):
-        geom.set("contype", "0")
-        geom.set("conaffinity", "0")
-    for side in ("left", "right"):
-        wrist = pelvis.find(f".//body[@name='{side}_wrist_yaw_link']")
-        add(wrist, "site", name=f"hand_{side}", pos=[0.05, 0, 0], size=0.009)
-    add(world, "light", pos=[0, 0, 3], dir=[0, 0, -1], diffuse=[0.9] * 3)
-    add(world, "camera", name="producao", pos=[0.36, 0, 2.2],
-        xyaxes=[0, 1, 0, -1, 0, 0], fovy=40)
+def add_workstation_decor(world):
     add(world, "geom", type="plane", size=[4, 4, 0.1], rgba=[0.25, 0.27, 0.29, 1])
     # Keep decor neutral in the policy camera and outside the box transfer area.
     def decor(name, pos, size, rgba):
@@ -63,6 +45,39 @@ def build(assets):
                   [0.25, 0.19, 0.13], [0.49, 0.45, 0.39, 1])
     decor("output_bin_label", [0.565, 0, OUTPUT_Z - 0.075], [0.006, 0.065, 0.022],
           [0.81, 0.84, 0.83, 1])
+
+
+def build(assets, scene="workstation", *, physics_only=False):
+    root = ET.parse(assets / "g1_with_hands.xml").getroot()
+    compiler = root.find("compiler")
+    compiler.set("meshdir", str((assets / compiler.get("meshdir", "assets")).resolve()))
+    if physics_only:
+        compiler.set("discardvisual", "true")
+    root.find("option").set("timestep", "0.005")
+    world = root.find("worldbody")
+    pelvis = world.find("./body[@name='pelvis']")
+    pelvis.remove(pelvis.find("freejoint"))
+    root.remove(root.find("keyframe"))
+    # The fixed-base demonstration uses collision layers for the box and worktops.
+    for geom in pelvis.iter("geom"):
+        geom.set("contype", "0")
+        geom.set("conaffinity", "0")
+    for side in ("left", "right"):
+        wrist = pelvis.find(f".//body[@name='{side}_wrist_yaw_link']")
+        add(wrist, "site", name=f"hand_{side}", pos=[0.05, 0, 0], size=0.009)
+    if physics_only:
+        add(world, "geom", type="plane", size=[20, 9, 0.1])
+    elif scene == "assembly-line":
+        from scenes.assembly_line import add_assembly_line
+
+        add_assembly_line(root)
+        add(world, "geom", type="plane", size=[20, 9, 0.1], material="line_floor")
+    else:
+        add(world, "light", pos=[0, 0, 3], dir=[0, 0, -1], diffuse=[0.9] * 3)
+        add_workstation_decor(world)
+    if not physics_only:
+        add(world, "camera", name="producao", pos=[0.36, 0, 2.2],
+            xyaxes=[0, 1, 0, -1, 0, 0], fovy=40)
     for y, z, color, width in [
         (-0.28, INPUT_Z, [0.34, 0.37, 0.4, 1], 0.105),
         (0.28, INPUT_Z, [0.34, 0.37, 0.4, 1], 0.105),
@@ -129,8 +144,9 @@ def train(model, data, renderer, samples, rng, weights, dataset, viewer):
                 images.append(rgb.copy())
                 labels.append(f"Pick up the {ENGLISH_COLORS[color]} box and place it on the output bench.")
     policy = np.linalg.lstsq(features, targets, rcond=None)[0]
-    weights.parent.mkdir(parents=True, exist_ok=True)
-    np.save(weights, policy)
+    if weights is not None:
+        weights.parent.mkdir(parents=True, exist_ok=True)
+        np.save(weights, policy)
     if dataset:
         np.savez_compressed(dataset, rgb=images, instruction=labels,
                             features=features, grasp_xyz=targets)
@@ -176,7 +192,7 @@ def approach(model, data, site, joints, target):
 
 
 class Physics:
-    def __init__(self, model, data, device):
+    def __init__(self, model, data, device, *, dynamics_model=None):
         self.model, self.data = model, data
         self.gpu = device == "cuda:0"
         if self.gpu:
@@ -184,9 +200,17 @@ class Physics:
             import warp as wp
             wp.init()
             self.wp = wp
+            if dynamics_model is None:
+                dynamics_model, initial = model, data
+            else:
+                # The two builds share the same robot, joint order and worktops.
+                initial = mj.MjData(dynamics_model)
+                initial.qpos[:] = data.qpos
+                initial.qvel[:] = data.qvel
+                mj.mj_forward(dynamics_model, initial)
             with wp.ScopedDevice(device):
-                self.model_gpu = mjw.put_model(model)
-                self.data_gpu = mjw.put_data(model, data)
+                self.model_gpu = mjw.put_model(dynamics_model)
+                self.data_gpu = mjw.put_data(dynamics_model, initial)
                 mjw.step(self.model_gpu, self.data_gpu)
                 wp.synchronize()
                 with wp.ScopedCapture() as capture:

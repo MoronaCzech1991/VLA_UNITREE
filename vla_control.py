@@ -1,4 +1,4 @@
-"""Collect visible demonstrations or run a trained SmolVLA policy on the G1."""
+"""Preview the G1, collect demonstrations, or run a trained SmolVLA checkpoint."""
 import argparse
 from pathlib import Path
 import time
@@ -142,6 +142,23 @@ class SmolVLA:
             return action[0] if action.ndim == 2 and action.shape[0] == 1 else action
 
 
+def preview(args, model, data, renderer, robot, physics, viewer, rng):
+    """Show the live teacher in the native viewer without creating a dataset."""
+    viewer.stage = "Calibrating RGB camera"
+    policy = train(model, data, renderer, 24, np.random.default_rng(810), None, None, viewer)
+    if policy is None:
+        return
+    for episode in range(args.episodes):
+        if not viewer.is_running():
+            return
+        reset(model, data, rng)
+        color = COLORS[episode % len(COLORS)]
+        viewer.episode = episode + 1
+        viewer.instruction = f"Pick up the {ENGLISH_COLORS[color]} box and place it on the output bench."
+        if run(model, data, renderer, policy, physics, color, viewer) is False:
+            raise RuntimeError(f"The teacher did not complete episode {episode + 1}.")
+
+
 def collect(args, model, data, renderer, robot, physics, viewer, rng):
     from lerobot.datasets import LeRobotDataset
 
@@ -219,7 +236,8 @@ def rollout(args, model, data, renderer, robot, physics, viewer, rng):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["collect", "run"])
+    parser.add_argument("mode", choices=["preview", "collect", "run"])
+    parser.add_argument("--scene", choices=["workstation", "assembly-line"], default="workstation")
     parser.add_argument("--assets", required=True, type=Path)
     parser.add_argument("--dataset", type=Path, default=Path("runs/g1-boxes"))
     parser.add_argument("--checkpoint", help="Path or repo ID of a fine-tuned G1 SmolVLA checkpoint")
@@ -236,7 +254,7 @@ def main():
         parser.error("--steps and --episodes must be positive.")
     if not (args.assets / "g1_with_hands.xml").is_file():
         parser.error("--assets must point to the unitree_g1 directory containing g1_with_hands.xml.")
-    model = build(args.assets)
+    model = build(args.assets, args.scene)
     data = mj.MjData(model)
     rng = np.random.default_rng(args.seed)
     reset(model, data, rng)
@@ -245,17 +263,30 @@ def main():
     path.parent.mkdir(parents=True, exist_ok=True)
     print(f"Telemetry CSV: {path}", flush=True)
     with path.open("w", newline="", encoding="utf-8") as stream:
-        with native_viewer.launch_passive(model, data) as window:
+        assembly = args.scene == "assembly-line"
+        with native_viewer.launch_passive(model, data, show_left_ui=not assembly,
+                                          show_right_ui=not assembly) as window:
             with window.lock():
-                window.cam.lookat[:] = [0.02, 0, 0.86]
-                window.cam.distance = 3.1
-                window.cam.azimuth = 135
-                window.cam.elevation = -22
+                if assembly:
+                    # Free orbit starts at the G1. The named fixed cameras can be
+                    # selected from the viewer without affecting the policy image.
+                    window.cam.lookat[:] = [0, 0.36, 1.03]
+                    window.cam.distance = 2.95
+                    window.cam.azimuth = 135
+                    window.cam.elevation = -12
+                else:
+                    window.cam.lookat[:] = [0.02, 0, 0.86]
+                    window.cam.distance = 3.1
+                    window.cam.azimuth = 135
+                    window.cam.elevation = -22
             viewer = Telemetry(window, model, data, robot.boxes, args.mode, args.device, stream)
             viewer.sync()
             with mj.Renderer(model, height=240, width=320) as renderer:
-                physics = Physics(model, data, args.device)
-                execute = collect if args.mode == "collect" else rollout
+                dynamics = None
+                if assembly and args.device == "cuda:0":
+                    dynamics = build(args.assets, physics_only=True)
+                physics = Physics(model, data, args.device, dynamics_model=dynamics)
+                execute = {"preview": preview, "collect": collect, "run": rollout}[args.mode]
                 execute(args, model, data, renderer, robot, physics, viewer, rng)
                 viewer.stage = "Finished"
                 print("Close the viewer to exit.", flush=True)
