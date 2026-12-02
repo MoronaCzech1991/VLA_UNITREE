@@ -19,8 +19,7 @@ wsl -d Ubuntu-MuJoCo --cd ~
 In Ubuntu, use the existing Python 3.12 environment. Install the model dependencies once:
 
 ```bash
-cd ~/VLA_UNITREE && git fetch origin && git switch main &&
-git pull --ff-only origin main && source .venv-vla/bin/activate &&
+cd ~/VLA_UNITREE && git pull --ff-only && source .venv-vla/bin/activate &&
 uv pip install 'Pillow>=9' 'py3langid>=0.3,<0.4' 'transformers>=5.22,<5.23' 'safetensors>=0.4.3,<1' 'huggingface-hub>=1.31,<3'
 ```
 
@@ -39,9 +38,9 @@ Type one instruction in English in the **VLA commands** window. For box tasks, r
 
 | Task | Command to type | What the G1 does |
 | --- | --- | --- |
-| Walk to the boxes | `Walk to the pickup bench.` | Walks to the input station and waits. |
+| Walk to the boxes | `Walk to the pickup bench.` | Uses the head camera to find an occupied pickup stand, walks within reach and waits. |
 | Walk to the car | `Walk to the white SUV.` | Walks to the wheel-fitting station and waits. |
-| Pick up a box | `Pick up the blue box.` | Lifts the box matching that color and holds it. |
+| Pick up a box | `Pick up the blue box.` | Searches the aisle, confirms the requested color in the head camera, approaches and lifts the matching box. |
 | Deliver a box | `Deliver the blue box to dispatch.` | Picks it up and places it on the output bench. If already holding it, use `Put it on the output bench.` |
 | Find the wheel | `Find the wheel.` | Searches with the head camera and waits after spotting the loose wheel. A green cross marks the detection in the camera window. |
 | Pick up the wheel | `Pick up the wheel.` | Finds the loose wheel, lifts it with both hands and holds it. |
@@ -55,7 +54,9 @@ After a task, the G1 waits for your next instruction in the same scene. To try t
 
 - **Execute** or **Enter** sends the instruction in the text field.
 - **Pause** freezes the simulation. Send a new instruction to resume.
-- **Reset scene** starts a fresh episode and moves the wheel to a new floor position. With the default settings, it also randomizes box colors and bench positions.
+- **Reset scene** starts a fresh episode and moves the wheel to a new floor position. It moves both loaded kitting stands to independently sampled positions in the aisle. Paints also change unless you supplied two color names with `--box-colors`. A fixed `--seed` reproduces the sequence of layouts.
+
+**Box search.** Each scene samples two distinct paints and shows their nearest English names in the command window. The loaded stands can be several meters apart or start behind the robot. They have clear approaches from the inspection aisle. The G1 scans with its own RGB and depth camera. The depth image gives the positions of small raised surfaces on a stand. A trained patch reader estimates each surface’s paint under the hall lights and scores whether the patch looks like a box. A green cross shows a matching observation. After three consistent observations, the G1 approaches while keeping the workpiece in view. For the final side-on reach it uses the most recent close-range measurement. An unsuccessful survey ends with an English status message and the session stays open for a new instruction. The detector is calibrated to boxes resting on this type of kitting stand.
 
 **Wheel search.** A convolutional network predicts the loose wheel’s image center and confidence. The search policy turns the G1 and can move into the open aisle after an unsuccessful sweep. It confirms detections across frames. The camera calibration and visible tire outline refine the position for the two-handed pickup. The controller reads the G1’s RGB image, odometry and grasp state. The simulator supplies wheel locations and masks for offline training and scoring. Wheel orientation is upright and the mounting station stays fixed.
 
@@ -65,7 +66,7 @@ The window displays the current movement and the measured outcome of each task. 
 
 ### Who controls the G1?
 
-The pretrained SmolVLA encoders process English and the head camera. The box adjective is also encoded as an RGB query. The G1 adapter chooses its next learned movement and issues joint targets for the arms and waist, closures for both hands and steering references for Unitree’s pretrained neural leg controller. The adapter estimates the two visible colors from head-camera pixels and chooses the hand whose estimate best matches the query. These skills were trained for this factory, its two pickup benches and the fixed wheel station. A command head trained on English paraphrases and simulated demonstrations conditions the movement selection on the request, the last movement and the current grasp. Travel can extend when a new request starts farther away. The recurrent leg policy maintains balance between requests.
+The pretrained SmolVLA encoders process English and the head camera. The box adjective is also encoded as an RGB query. The G1 adapter chooses its next learned movement and issues joint targets for the arms and waist, closures for both hands and steering references for Unitree’s pretrained neural leg controller. The RGB-D box reader compares visible paint with the English color query. The selected pickup is aligned to the observed workpiece position. The approach direction determines which hand executes the learned grasp. The policy receives camera measurements and robot odometry. Simulator object IDs and box coordinates are reserved for training labels, grasp physics and operator telemetry. A command head trained on English paraphrases and simulated demonstrations conditions the movement selection on the request, the last movement and the current grasp. Travel can extend when a new request starts farther away. The recurrent leg policy maintains balance between requests.
 
 Each box is a 0.6 kg simulated free body. When a VLA-commanded hand closes at its surface, a compliant MuJoCo constraint transmits the load. Opening the hand releases it. The wheel still uses two-hand grasp assistance and an alignment-triggered hub fastener. These mechanics simplify finger contact and installation. The live viewer and telemetry report the final physical state.
 
@@ -86,8 +87,18 @@ The script opens the GUI while collecting simulated demonstrations and fitting t
 1. Record six seeds of whole-body joint targets, robot states and onboard RGB. The offline expert demonstrates an assembly and a car approach for each seed. The lift and delivery portions also supply shorter task examples.
 2. Embed the English instructions and camera frames with frozen SmolVLA weights.
 3. Fit the G1 movement decision, steering and motor outputs from those examples. The arm and hand targets come from the simulated expert. Unitree supplies the pretrained leg controller.
-4. Fit the visual pickup head using 640 randomized RGB frames over 20 additional simulated placements. Only training uses object masks as labels. At runtime the color head reads the image from the G1 camera. When the paint estimate is uncertain, it checks the observed pixels against lit and shaded samples learned in this workcell.
+4. Fit the original fixed-bench visual pickup head using 640 randomized RGB frames over 20 additional simulated placements. Only training uses object masks as labels. At runtime the color head reads the image from the G1 camera. When the paint estimate is uncertain, it checks the observed pixels against lit and shaded samples learned in this workcell.
 5. Fit the English command classifier and the task-conditioned movement transitions from the recorded stages. The training set includes independent wheel pickup, wheel fitting and continuation with a held box.
+
+For the mobile kitting stands, train the RGB-D box reader separately. This command opens the native viewer and labels rendered observations from randomized poses and paint colors:
+
+```bash
+python -m training.fit_box_search --device cuda:0 --count 850 \
+  --assets ~/mujoco-demo/mujoco_menagerie/unitree_g1 \
+  --output runs/g1-color-training/box-search.npz
+```
+
+Add `--box-checkpoint runs/g1-color-training/box-search.npz` to the launch or evaluation command to use that reader.
 
 The bundled policy is ready to run. To use your own trained checkpoint, append `--checkpoint runs/g1-color-training/control.npz --command-checkpoint runs/g1-color-training/commands.npz` to the launch command. To measure it on held-out placements with the GUI open, run:
 
@@ -99,9 +110,11 @@ python -m training.evaluate_colors --device cuda:0 \
 python -m training.evaluate_commands --device cuda:0 --command-checkpoint runs/g1-color-training/commands.npz
 ```
 
-The evaluation repeats the same placements with different English instructions, tests black, white, multiword names and randomly sampled shades, and requests an absent color. A pickup passes only if the requested box rises over 2 cm, the other box moves less than 1 cm, the G1 stays upright and the target remains in the hand when the policy stops.
+The mobile-stand evaluation repeats the same placements with different English instructions, tests black, white, multiword names and randomly sampled shades, and requests an absent color. A pickup passes only if the requested box rises over 2 cm, the other box moves less than 1 cm, the G1 stays upright and the target remains in the hand when the policy stops.
 
-In the detailed assembly hall, the bundled checkpoint passed 12 of 12 trials with the native viewer open on CPU. It lifted the requested box in ten runs (3.9–5.7 cm) and left both boxes at rest in two runs where the requested color was absent. One pair of trials asked for brown from the same camera placement with a brown box present and then with a red box in its place.
+In the mobile-stand layout, seed 42 placed the blue box behind the robot and the red box in front. With the native viewer open on CPU, the G1 located and lifted the blue box 8.4 cm. Repeating the same layout with a red-box request lifted the red box 2.4 cm. The other box moved less than 1 cm in both runs. Reproduce the two requests with `--seed 42 --box-colors blue red`.
+
+In the previous fixed-bench layout, the bundled checkpoint passed 12 of 12 trials with the native viewer open on CPU. It lifted the requested box in ten runs (3.9–5.7 cm) and left both boxes at rest in two runs where the requested color was absent. One pair of trials asked for brown from the same camera placement with a brown box present and then with a red box in its place.
 
 The live command head passed all 13 held-out English phrasing checks. In a continuous GUI test of the randomized scene, the G1 found a wheel that started outside its view, lifted it on the next request, fastened it to the white SUV on the third and waited for another instruction. In a separate test with the loose wheel removed from the aisle, the G1 finished searching, reported it could not see a wheel and left the mounted wheels in place.
 

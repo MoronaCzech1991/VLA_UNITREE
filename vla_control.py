@@ -248,6 +248,7 @@ def main():
     parser.add_argument("--box-colors", nargs=2, metavar=("COLOR_A", "COLOR_B"),
                         help="Set two box colors in prompt mode (English names, for example turquoise and coral). Default: random on reset.")
     parser.add_argument("--instruction", help="Initial English command. Leave empty to type in the prompt window.")
+    parser.add_argument("--box-checkpoint", type=Path, help="Trained head-camera box detector for command mode.")
     parser.add_argument("--wheel-checkpoint", type=Path, help="Trained head-camera wheel detector and search policy for prompt mode.")
     parser.add_argument("--command-checkpoint", type=Path,
                         help="Live English command and continuation head fitted with training.fit_commands.")
@@ -287,7 +288,7 @@ def main():
     if not (args.assets / "g1_with_hands.xml").is_file():
         parser.error("--assets must point to the unitree_g1 directory containing g1_with_hands.xml.")
     walking = args.mode in ("preview", "prompt") and args.scene == "assembly-line"
-    model = build(args.assets, args.scene, walking=walking)
+    model = build(args.assets, args.scene, walking=walking, mobile_boxes=args.mode == "prompt")
     data = mj.MjData(model)
     rng = np.random.default_rng(args.seed)
     reset(model, data, rng)
@@ -320,7 +321,7 @@ def main():
             with mj.Renderer(model, height=240, width=320) as renderer:
                 dynamics = None
                 if assembly and args.device == "cuda:0":
-                    dynamics = build(args.assets, physics_only=True, walking=walking)
+                    dynamics = build(args.assets, physics_only=True, walking=walking, mobile_boxes=args.mode == "prompt")
                 physics = Physics(model, data, args.device, dynamics_model=dynamics, walking=walking)
                 if args.mode == "prompt":
                     from g1_console import session

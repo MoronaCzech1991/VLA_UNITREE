@@ -19,6 +19,10 @@ PROCESSOR_ID = "HuggingFaceTB/SmolVLM2-500M-Video-Instruct"
 WHEEL_APPROACH = ("Walk to wheel staging", "Face the loose wheel", "Approach wheel on floor")
 WHEEL_RELATIVE = (*WHEEL_APPROACH, "Reach for upper rim", "Grasp wheel with both hands",
                   "Lift the wheel", "Clear wheel staging", "Turn along the aisle")
+BOX_RELATIVE = (
+    "Walk to pickup", "Approach box", "Align and close fingers", "Lift from pickup",
+    "Secure box for transport", "Clear the pickup bench",
+)
 VLM_PERIOD = 10
 VISION_DIM = 128
 LANG_DIM = 96
@@ -189,6 +193,7 @@ class WholeBodyPolicy:
                         self.visual_choices[int(index)] = choice
         self.wheel_reference = self.tensor(WHEEL_START[:2])  # origin of the recorded pickup motions
         self.wheel_search = None
+        self.box_search = None
         self.legs = torch.jit.load(str(WEIGHTS), map_location=device).eval()
         self.stand = torch.as_tensor(STAND, dtype=torch.float32, device=device)
         self.reset()
@@ -223,8 +228,10 @@ class WholeBodyPolicy:
         self.speed = self.tensor([0.0, 0.0])
         self.new_instruction()
 
-    def new_instruction(self):
+    def new_instruction(self, keep_grasp_frame=False):
         self.motion_label = ""
+        if self.box_search is not None and not keep_grasp_frame:
+            self.box_search.reset()
         if self.wheel_search is not None:
             self.wheel_search.searching = False
         self.stop_reason = None
@@ -237,7 +244,7 @@ class WholeBodyPolicy:
 
     def begin_command(self, command_head, intent, payload):
         """Restart the task decoder while preserving the current gait and joints."""
-        self.new_instruction()
+        self.new_instruction(keep_grasp_frame=payload in (1, 2))
         self.command_head = command_head
         self.task_index = command_head.names.index(intent)
         self.payload = payload
@@ -259,15 +266,25 @@ class WholeBodyPolicy:
         look_for_wheel = self.wheel_search is not None and (
             self.wheel_search.searching or self.motion_label in WHEEL_APPROACH
         )
-        period = 5 if look_for_wheel else VLM_PERIOD
+        period = 5 if look_for_wheel or self.needs_box_depth else VLM_PERIOD
         return self.count % period == 0 or self.remaining <= 0
 
+    @property
+    def needs_box_depth(self):
+        if self.box_search is None or self.command_head is None or self.payload:
+            return False
+        task = self.command_head.names[self.task_index]
+        return task in ("pick", "deliver", "full", "bench") and self.motion_label in (
+            "", "Walk to pickup", "Approach box",
+        )
+
     @torch.inference_mode()
-    def action(self, rgb, state, last, prompt, *, wheel_rgb=None, camera=None):
+    def action(self, rgb, state, last, prompt, *, wheel_rgb=None, camera=None, depth=None):
         fresh = self.needs_image
         # During a blind sweep the small RGB detector and recurrent gait do all
         # the work. Refresh SmolVLA at movement decisions and its normal motor rate.
         searching = self.wheel_search is not None and self.wheel_search.searching
+        searching = searching or (self.box_search is not None and self.box_search.active)
         if not searching and (self.remaining <= 0 or self.count % VLM_PERIOD == 0):
             self.visual = torch.cat(
                 [self.encoder.vision(rgb[None])[0], self.tensor(color_features(rgb))]
@@ -293,7 +310,15 @@ class WholeBodyPolicy:
             if self.mode in self.visual_choices:
                 # The movement family was selected by the VLA. Disambiguate its hand from live RGB.
                 choices, weights = self.visual_choices[self.mode]
-                if self.color_camera:
+                if self.box_search is not None and self.box_search.rotation is not None:
+                    if self.box_search.best_range > 0.86:
+                        self.stop_reason = "I lost sight of the requested box before the grasp"
+                        return None
+                    self.mode = choices[self.box_search.hand]
+                elif self.box_search is not None:
+                    self.stop_reason = "I have not identified the requested box"
+                    return None
+                elif self.color_camera:
                     if color is None:
                         self.stop_reason = "Use an English color name, for example: Pick up the sky blue box."
                         return None
@@ -326,7 +351,41 @@ class WholeBodyPolicy:
                 self.motion_label = self.stage_name
                 if self.wheel_search is not None and self.motion_label == WHEEL_APPROACH[0]:
                     self.wheel_search.begin()
+                if (self.needs_box_depth and self.motion_label == "Walk to pickup"
+                        and self.box_search.origin is None and not self.box_search.active):
+                    self.box_search.begin(color)
+                    self.wheel_search.reset()
         position = st[37:39]
+        box = self.box_search
+        if self.needs_box_depth and fresh and depth is not None:
+            box.observe(wheel_rgb, depth, camera, state)
+        if box is not None and box.active:
+            self.stage_name = (
+                "Searching for a pickup bench" if box.query is None
+                else "Searching for the requested box color"
+            )
+            sweep = self.wheel_search
+            if sweep.turn >= 8 * math.pi:
+                self.stop_reason = "I could not identify a box of that color in the kitting aisle"
+                return None
+            # Reuse the learned scanning gait from successive aisle viewpoints.
+            # Survey positions depend on the aisle layout, never on a box spawn.
+            survey = st.clone()
+            viewpoints = ((-1.55, 0), (-1.55, -0.75), (-3.5, -0.7), (0.25, -0.65))
+            pass_index = min(len(viewpoints) - 1, max(0, int(sweep.turn / (2 * math.pi))))
+            anchor_x, anchor_y = viewpoints[pass_index]
+            # Recenter the observation around the exploration head's training viewpoint.
+            survey[37:39] += self.tensor([-0.7 - anchor_x, -2.55 - anchor_y])
+            velocity, heading = sweep.steering(survey, math.atan2(state[43], state[40]))
+            return self.leg_targets(st, velocity, heading, self.tensor(last[12:]))
+        local_box = box is not None and box.origin is not None and self.motion_label in BOX_RELATIVE
+        if local_box:
+            self.stage_name = self.motion_label
+            # Express the learned pickup in a camera-estimated grasp frame.
+            position = box.rotation.T @ (position - box.origin)
+            z[37:39] = position
+            z[31:33] = box.rotation.T @ st[31:33]
+            z[40:49].reshape(3,3)[:2] = box.rotation.T @ st[40:49].reshape(3,3)[:2]
         search = self.wheel_search
         if search is not None and self.motion_label in WHEEL_APPROACH:
             if fresh and wheel_rgb is not None and search.observe(wheel_rgb, camera):
@@ -362,6 +421,8 @@ class WholeBodyPolicy:
         if self.command_head is not None and self.command_head.travel[self.mode] and not self.remaining:
             goal = self.goals[self.mode]
             direction = st[40:49].reshape(3, 3)[:2, 0]
+            if local_box:
+                direction = box.rotation.T @ direction
             arrived_facing = (
                 search is not None and self.motion_label == WHEEL_APPROACH[0]
             ) or torch.dot(goal[2:], direction) >= 0.985
@@ -379,12 +440,13 @@ class WholeBodyPolicy:
         # The VLA-selected tracking reference conditions a recurrent neural leg head.
         # Its feedback uses odometry and the IMU at every physics control tick.
         self.speed = 0.85 * self.speed + 0.15 * st[31:33]
+        velocity = box.rotation.T @ self.speed if local_box else self.speed
         if self.drive is not None:
-            reference = torch.cat((position, self.speed, code)) @ self.drive
+            reference = torch.cat((position, velocity, code)) @ self.drive
             v, heading = reference[:2], reference[2:]
         else:  # Existing motor checkpoints predate the learned steering head.
             goal = self.goals[self.mode]
-            v = 1.65 * (goal[:2] - position) - 0.58 * self.speed
+            v = 1.65 * (goal[:2] - position) - 0.58 * velocity
             heading = goal[2:]
         if search is not None and self.motion_label == WHEEL_APPROACH[0]:
             relative = st[37:39] - search.target
@@ -393,6 +455,15 @@ class WholeBodyPolicy:
             mix = ((distance - 0.32) / 0.35).clamp(0, 1)
             v = torch.lerp(v, search.approach_velocity(relative, self.speed), mix)
             heading = -relative
+        if local_box:
+            v, heading = box.rotation @ v, box.rotation @ heading
+            if self.motion_label == "Walk to pickup":
+                # Keep the workpiece centered while walking. The final wrist pose
+                # requires a side-on stance that can occlude the lid at arm's length.
+                bearing = self.tensor(box.xy) - st[37:39]
+                distance = bearing.norm().clamp(min=1e-4)
+                weight = ((distance - 0.53) / 0.19).clamp(0, 1)
+                heading = torch.lerp(heading, bearing / distance, weight)
         return self.leg_targets(st, v, heading, arm)
 
     def leg_targets(self, st, v, heading, arm):

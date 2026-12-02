@@ -18,7 +18,7 @@ class CommandWindow:
         self.pending = None
         self.last_frame = -1.0
         self.photo = None
-        self.wheel_marker = None
+        self.target_marker = None
         pane = ttk.Frame(self.root, padding=12)
         pane.pack(fill="both", expand=True)
         ttk.Label(pane, text="G1 head camera").pack(anchor="w")
@@ -97,10 +97,10 @@ class CommandWindow:
             return ("close", None)
         if rgb is not None and time.monotonic() - self.last_frame >= 0.09:
             h, w = rgb.shape[:2]
-            if self.wheel_marker is not None:
+            if self.target_marker is not None:
                 # The overlay is for the operator. The policy receives the original frame.
-                x = int(self.wheel_marker[0] * w)
-                y = int(self.wheel_marker[1] * h)
+                x = int(self.target_marker[0] * w)
+                y = int(self.target_marker[1] * h)
                 rgb = rgb.copy()
                 for size, color in [(3, (20, 30, 30)), (1, (80, 255, 160))]:
                     rgb[

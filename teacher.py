@@ -48,7 +48,7 @@ def add_workstation_decor(world):
           [0.81, 0.84, 0.83, 1])
 
 
-def build(assets, scene="workstation", *, physics_only=False, walking=False):
+def build(assets, scene="workstation", *, physics_only=False, walking=False, mobile_boxes=False):
     root = ET.parse(assets / "g1_with_hands.xml").getroot()
     from scenes.robot_branding import apply_branding
 
@@ -97,22 +97,26 @@ def build(assets, scene="workstation", *, physics_only=False, walking=False):
         add(world, "camera", name="producao", pos=[0.36, 0, 2.2],
             xyaxes=[0, 1, 0, -1, 0, 0], fovy=40)
     bench_meshes = {}
-    for y, z, color, width in [
+    for index, (y, z, color, width) in enumerate([
         (-0.28, INPUT_Z, [0.34, 0.37, 0.4, 1], 0.105),
         (0.28, INPUT_Z, [0.34, 0.37, 0.4, 1], 0.105),
         (0, OUTPUT_Z, [0.21, 0.39, 0.27, 1], 0.11),
-    ]:
+    ]):
         x = 0.35
         if walking and y == 0:
             x, y = DISPATCH_XY
             width = 0.22
-        add(world, "geom", type="box", pos=[x, y, z - 0.025],
+        parent = world
+        if mobile_boxes and z == INPUT_Z:
+            parent = add(world, "body", name=f"kitting_stand_{index}", mocap="true", pos=[x, y, 0])
+            x, y = 0., 0.
+        add(parent, "geom", type="box", pos=[x, y, z - 0.025],
             size=[0.14, width, 0.025], rgba=color)
         for leg_x in (x - 0.11, x + 0.11):
             for leg_y in (y - width * 0.8, y + width * 0.8):
-                add(world, "geom", type="box", pos=[leg_x, leg_y, z / 2 - 0.025],
+                add(parent, "geom", type="box", pos=[leg_x, leg_y, z / 2 - 0.025],
                     size=[0.015, 0.015, z / 2 - 0.025], rgba=[0.31, 0.34, 0.37, 1])
-        add(world, "geom", type="box", pos=[x, y, z * 0.31],
+        add(parent, "geom", type="box", pos=[x, y, z * 0.31],
             size=[0.122, width * 0.88, 0.012], rgba=[0.26, 0.28, 0.30, 1])
         if scene == "assembly-line" and not physics_only:
             from scenes.assembly_line import bench_trim
@@ -120,11 +124,17 @@ def build(assets, scene="workstation", *, physics_only=False, walking=False):
             if mesh_name not in bench_meshes:
                 bench_meshes[mesh_name] = bench_trim(z, width)
                 bench_meshes[mesh_name].register(root.find("asset"), mesh_name)
-            bench_meshes[mesh_name].place(world, mesh_name, (x, y, 0))
+            bench_meshes[mesh_name].place(parent, mesh_name, (x, y, 0))
     for color, rgba in zip(COLORS, ([0.03, 0.23, 0.95, 1], [0.73, 0.31, 0.10, 1])):
         body = add(world, "body", name=color, pos=[0.35, 0, INPUT_Z + HALF_BOX[2]])
         add(body, "freejoint", name=f"caixa_{color}")
         add(body, "geom", type="box", size=HALF_BOX, mass=0.6, rgba=rgba)
+        if mobile_boxes and not physics_only:
+            # The anodized lid preserves hue under bright inspection lights.
+            add(body, "geom", name=f"lid_{color}", type="box",
+                pos=[0, 0, HALF_BOX[2]], size=[*HALF_BOX[:2] * 0.96, 0.00025],
+                rgba=[*(np.asarray(rgba[:3]) * 0.46), 1], mass=0,
+                contype=0, conaffinity=0, group=2)
     if walking:
         from scenes.assembly_line import add_service_wheel
         add_service_wheel(root, physics_only)
@@ -269,6 +279,8 @@ class Physics:
         if self.gpu:
             with self.wp.ScopedDevice("cuda:0"):
                 self.mjw.reset_data(self.model_gpu, self.data_gpu)
+                if self.model.nmocap:
+                    self.data_gpu.mocap_pos.assign(self.data.mocap_pos[None].astype(np.float32))
 
     def step(self):
         m, d = self.model, self.data
