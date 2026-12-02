@@ -249,6 +249,8 @@ def main():
     parser.add_argument("--box-colors", nargs=2, metavar=("COLOR_A", "COLOR_B"),
                         help="Set two box colors in prompt mode (English names, for example turquoise and coral). Default: random on reset.")
     parser.add_argument("--instruction", help="Initial English command. Leave empty to type in the prompt window.")
+    parser.add_argument("--command-checkpoint", type=Path,
+                        help="Live English command and continuation head fitted with training.fit_commands.")
     parser.add_argument("--base-model", type=Path, help="Local copy of the SmolVLA base snapshot")
     parser.add_argument("--processor", type=Path, help="Local SmolVLM processor and config directory")
     args = parser.parse_args()

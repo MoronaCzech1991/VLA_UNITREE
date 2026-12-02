@@ -3,13 +3,13 @@
 import re
 from functools import lru_cache
 
-from training.prompts import EXAMPLES
+from training.prompts import EXAMPLES, PHRASES
 
 ENGLISH_HINT = 'Enter a command in English, for example "Walk to the white car."'
 # Single words and very short phrases can have no language-identifying n-grams.
 EXAMPLE_WORDS = {"target"} | frozenset(
     token
-    for commands in EXAMPLES.values()
+    for commands in (*EXAMPLES.values(), *PHRASES.values())
     for command in commands
     for token in re.findall(r"[a-z]+", command.casefold())
 )

@@ -27,35 +27,57 @@ class CommandWindow:
         self.colors.pack(fill="x", pady=(0, 7))
         ttk.Label(pane, text="Robot command (English)").pack(anchor="w")
         self.prompt = tk.StringVar()
-        self.entry = ttk.Entry(pane, textvariable=self.prompt)
+        self.entry = ttk.Combobox(
+            pane, textvariable=self.prompt, state="normal", height=7
+        )
         self.entry.pack(fill="x", pady=4)
         self.entry.bind("<Return>", lambda _: self.submit())
         buttons = ttk.Frame(pane)
         buttons.pack(fill="x", pady=(0, 6))
         ttk.Button(buttons, text="Execute", command=self.submit).pack(side="left")
-        ttk.Button(buttons, text="Pause", command=lambda: self.request("pause")).pack(side="left")
-        ttk.Button(buttons, text="Reset scene", command=lambda: self.request("reset")).pack(
-            side="right"
+        ttk.Button(buttons, text="Pause", command=lambda: self.request("pause")).pack(
+            side="left"
         )
+        ttk.Button(
+            buttons, text="Reset scene", command=lambda: self.request("reset")
+        ).pack(side="right")
         self.status = tk.StringVar(value=ENGLISH_HINT)
         ttk.Label(pane, textvariable=self.status, wraplength=420).pack(anchor="w")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.entry.focus_set()
 
     def show_colors(self, palette, rgb_values):
+        self.entry.configure(
+            values=(
+                f"Pick up the {palette[0]} box.",
+                f"Deliver the {palette[1]} box to dispatch.",
+                "Put it on the output bench.",
+                "Pick up the wheel.",
+                "Mount it on the front axle.",
+                "Walk to the white SUV.",
+                "Walk to the pickup bench.",
+                "Wait here.",
+            )
+        )
         for widget in self.colors.winfo_children():
             widget.destroy()
         ttk.Label(self.colors, text="Box colors").pack(side="left", padx=(0, 8))
         for color, rgb in zip(palette, rgb_values, strict=True):
-            tk.Label(self.colors, text="  ", background=color_hex(rgb)).pack(side="left")
-            # These swatches describe scene materials; they are never fed to the policy.
-            ttk.Button(self.colors, text=color, command=lambda c=color: self.copy_color(c)).pack(
-                side="left", padx=(3, 10)
+            tk.Label(self.colors, text="  ", background=color_hex(rgb)).pack(
+                side="left"
             )
+            # These swatches describe scene materials; they are never fed to the policy.
+            ttk.Button(
+                self.colors, text=color, command=lambda c=color: self.copy_color(c)
+            ).pack(side="left", padx=(3, 10))
 
     def copy_color(self, color):
         self.root.clipboard_clear()
         self.root.clipboard_append(color)
+        self.entry.focus_set()
+
+    def ready(self):
+        self.entry.selection_range(0, tk.END)
         self.entry.focus_set()
 
     def request(self, kind, value=None):

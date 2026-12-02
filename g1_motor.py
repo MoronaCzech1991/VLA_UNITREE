@@ -74,11 +74,13 @@ class MotorInterface:
             d.ctrl[hand.fingers] = value * hand.closed
         # Passive, geometry-gated simulated couplers. The policy controls each hand.
         if self.wheel.carried:
-            if min(grip) < 0.45:
-                if np.linalg.norm(self.wheel.pose[:3] - self.wheel.hub) < 0.035 and abs(
-                    self.wheel.pose[3]
-                ) > math.cos(0.115 / 2):
-                    d.eq_active[self.wheel.fastener] = True
+            # The simulated retainer engages when the rim seats on the hub. Contact
+            # can precede finger opening, especially when balancing under the load.
+            seated = (np.linalg.norm(self.wheel.pose[:3] - self.wheel.hub) < 0.035
+                      and abs(self.wheel.pose[3]) > math.cos(0.115 / 2))
+            if seated:
+                d.eq_active[self.wheel.fastener] = True
+            if seated or min(grip) < 0.45:
                 self.wheel.carried = False
         elif not self.held and not d.eq_active[self.wheel.fastener] and min(grip) > 0.65:
             rim = self.wheel.pose[:3] + RIM_GRIPS

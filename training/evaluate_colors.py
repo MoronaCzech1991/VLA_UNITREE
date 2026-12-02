@@ -7,6 +7,7 @@ import mujoco as mj
 import numpy as np
 
 from box_colors import assign_colors
+from command_policy import WEIGHTS, CommandPolicy
 from g1_console import start_robot
 from g1_vla import BASE_ID, PROCESSOR_ID, Encoder, WholeBodyPolicy, proprio
 from head_camera import onboard_rgb
@@ -21,6 +22,7 @@ def evaluate(args):
     physics = Physics(model, data, args.device, dynamics_model=dynamics, walking=True)
     encoder = Encoder(args.device, args.base_model, args.processor)
     policy = WholeBodyPolicy(args.device, encoder, args.checkpoint)
+    commands = CommandPolicy(encoder, args.device, policy.n, args.command_checkpoint)
     tests = [
         (42, ("blue", "red"), 0), (42, ("blue", "red"), 1),
         (73, ("blue", "red"), 0), (73, ("blue", "red"), 1),
@@ -42,6 +44,11 @@ def evaluate(args):
             absent = isinstance(expected, str)
             query = expected if absent else colors[expected]
             command = f"Pick up the {query} box."
+            task, _ = commands.interpret(command)
+            if task != "pick":
+                print(f"FAIL seed={seed} {command} classified as {task}", flush=True)
+                continue
+            policy.begin_command(commands, task, 0)
             for step in range(600):
                 if not view.is_running():
                     raise SystemExit("Evaluation stopped by the user.")
@@ -74,6 +81,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", required=True, type=Path)
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--command-checkpoint", type=Path, default=WEIGHTS)
     parser.add_argument("--device", choices=("cpu", "cuda:0"), default="cuda:0")
     parser.add_argument("--base-model", default=BASE_ID)
     parser.add_argument("--processor", default=PROCESSOR_ID)

@@ -206,10 +206,31 @@ class WholeBodyPolicy:
 
     def new_instruction(self):
         self.stop_reason = None
+        self.command_head = None
+        self.idle_pose = None
         self.mode = self.n
         self.t = 0
         self.count = 0
         self.remaining = 0
+
+    def begin_command(self, command_head, intent, payload):
+        """Restart the task decoder while preserving the current gait and joints."""
+        self.new_instruction()
+        self.command_head = command_head
+        self.task_index = command_head.names.index(intent)
+        self.payload = payload
+        self.stage_name = "Starting"
+
+    @torch.inference_mode()
+    def idle(self, state, last):
+        st = self.tensor(state)
+        rot = st[40:49].reshape(3, 3)
+        if self.idle_pose is None:
+            self.idle_pose = (st[37:39].clone(), rot[:2, 0].clone())
+        xy, heading = self.idle_pose
+        self.speed = 0.85 * self.speed + 0.15 * st[31:33]
+        velocity = 1.65 * (xy - st[37:39]) - 0.58 * self.speed
+        return self.leg_targets(st, velocity, heading, self.tensor(last[12:]))
 
     @property
     def needs_image(self):
@@ -230,6 +251,14 @@ class WholeBodyPolicy:
             x = ((torch.cat([z, lang]) - self.dm) / self.ds).clamp(-5, 5)
             previous = F.one_hot(torch.tensor(self.mode, device=self.device), self.n + 1)
             logits = self.decision(torch.cat((x, 6 * previous))) + self.prior[self.mode]
+            if self.command_head is not None:
+                head = self.command_head
+                evidence = (head.entry(self.task_index, self.payload, st) if self.mode == self.n
+                            else head.transitions[self.task_index, self.mode])
+                if not evidence.any():
+                    self.stop_reason = "This movement was not demonstrated from the current grasp."
+                    return None
+                logits = logits.masked_fill(evidence == 0, -torch.inf)
             self.mode = logits.argmax().item()
             if self.mode in self.visual_choices:
                 # The movement family was selected by the VLA. Disambiguate its hand from live RGB.
@@ -262,8 +291,18 @@ class WholeBodyPolicy:
             self.t = 0
             self.duration = max(1, int(self.horizons[self.mode].item()))
             self.remaining = self.duration
+            if self.command_head is not None:
+                self.stage_name = self.command_head.labels[self.mode].removesuffix("L").removesuffix("R")
         self.t += 1
         self.remaining -= 1
+        # A follow-up may start across the hall. Preserve the demonstrated steering
+        # until the chassis reaches the learned destination before starting the grasp.
+        if self.command_head is not None and self.command_head.travel[self.mode] and not self.remaining:
+            goal = self.goals[self.mode]
+            direction = st[40:49].reshape(3, 3)[:2, 0]
+            if ((goal[:2] - st[37:39]).norm() > 0.12 or
+                    torch.dot(goal[2:], direction) < 0.985):
+                self.remaining = 1
         phase = min(self.t / self.duration, 1.0)
         phi = self.tensor(
             [
@@ -284,9 +323,6 @@ class WholeBodyPolicy:
         )
         # The VLA-selected tracking reference conditions a recurrent neural leg head.
         # Its feedback uses odometry and the IMU at every physics control tick.
-        rot = st[40:49].reshape(3, 3)
-        yaw = torch.atan2(rot[1, 0], rot[0, 0])
-        c, s = torch.cos(yaw), torch.sin(yaw)
         self.speed = 0.85 * self.speed + 0.15 * st[31:33]
         if self.drive is not None:
             reference = torch.cat((st[37:39], self.speed, code)) @ self.drive
@@ -295,6 +331,12 @@ class WholeBodyPolicy:
             goal = self.goals[self.mode]
             v = 1.65 * (goal[:2] - st[37:39]) - 0.58 * self.speed
             heading = goal[2:]
+        return self.leg_targets(st, v, heading, arm)
+
+    def leg_targets(self, st, v, heading, arm):
+        rot = st[40:49].reshape(3, 3)
+        yaw = torch.atan2(rot[1, 0], rot[0, 0])
+        c, s = torch.cos(yaw), torch.sin(yaw)
         angle = torch.atan2(heading[1], heading[0]) - yaw
         angle = torch.atan2(torch.sin(angle), torch.cos(angle))
         cmd = torch.stack(
