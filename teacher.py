@@ -14,6 +14,7 @@ INPUT_Z = 0.94
 OUTPUT_Z = 0.92
 HALF_BOX = np.array([0.055, 0.043, 0.04])
 DESTINATION = np.array([0.43, 0.0, OUTPUT_Z + HALF_BOX[2] + 0.003])
+DISPATCH_XY = np.array([-0.40, -3.60])
 HAND_OFFSET = np.array([0.0, 0.0, 0.065])
 
 
@@ -47,24 +48,33 @@ def add_workstation_decor(world):
           [0.81, 0.84, 0.83, 1])
 
 
-def build(assets, scene="workstation", *, physics_only=False):
+def build(assets, scene="workstation", *, physics_only=False, walking=False):
     root = ET.parse(assets / "g1_with_hands.xml").getroot()
     compiler = root.find("compiler")
     compiler.set("meshdir", str((assets / compiler.get("meshdir", "assets")).resolve()))
     if physics_only:
         compiler.set("discardvisual", "true")
-    root.find("option").set("timestep", "0.005")
+    root.find("option").set("timestep", "0.002" if walking else "0.005")
     world = root.find("worldbody")
     pelvis = world.find("./body[@name='pelvis']")
-    pelvis.remove(pelvis.find("freejoint"))
+    if not walking:
+        pelvis.remove(pelvis.find("freejoint"))
     root.remove(root.find("keyframe"))
-    # The fixed-base demonstration uses collision layers for the box and worktops.
+    # The mobile G1 balances on the original eight Menagerie sole contacts.
     for geom in pelvis.iter("geom"):
+        if walking and geom.get("class") == "foot":
+            continue
         geom.set("contype", "0")
         geom.set("conaffinity", "0")
+    if walking:
+        from walking_delivery import configure_leg_servos
+
+        configure_leg_servos(root)
     for side in ("left", "right"):
         wrist = pelvis.find(f".//body[@name='{side}_wrist_yaw_link']")
-        add(wrist, "site", name=f"hand_{side}", pos=[0.05, 0, 0], size=0.009)
+        # On the mobile model, target the space between the palm and curled fingers.
+        grip_center = [0.13, -0.048 if side == "left" else 0.048, 0]
+        add(wrist, "site", name=f"hand_{side}", pos=grip_center if walking else [0.05, 0, 0], size=0.009)
     if physics_only:
         add(world, "geom", type="plane", size=[20, 9, 0.1])
     elif scene == "assembly-line":
@@ -83,13 +93,17 @@ def build(assets, scene="workstation", *, physics_only=False):
         (0.28, INPUT_Z, [0.34, 0.37, 0.4, 1], 0.105),
         (0, OUTPUT_Z, [0.21, 0.39, 0.27, 1], 0.11),
     ]:
-        add(world, "geom", type="box", pos=[0.35, y, z - 0.025],
+        x = 0.35
+        if walking and y == 0:
+            x, y = DISPATCH_XY
+            width = 0.22
+        add(world, "geom", type="box", pos=[x, y, z - 0.025],
             size=[0.14, width, 0.025], rgba=color)
-        for x in (0.24, 0.46):
+        for leg_x in (x - 0.11, x + 0.11):
             for leg_y in (y - width * 0.8, y + width * 0.8):
-                add(world, "geom", type="box", pos=[x, leg_y, z / 2 - 0.025],
+                add(world, "geom", type="box", pos=[leg_x, leg_y, z / 2 - 0.025],
                     size=[0.015, 0.015, z / 2 - 0.025], rgba=[0.31, 0.34, 0.37, 1])
-        add(world, "geom", type="box", pos=[0.35, y, z * 0.31],
+        add(world, "geom", type="box", pos=[x, y, z * 0.31],
             size=[0.122, width * 0.88, 0.012], rgba=[0.26, 0.28, 0.30, 1])
     for color, rgba in zip(COLORS, ([0.03, 0.23, 0.95, 1], [0.73, 0.31, 0.10, 1])):
         body = add(world, "body", name=color, pos=[0.35, 0, INPUT_Z + HALF_BOX[2]])
@@ -192,14 +206,17 @@ def approach(model, data, site, joints, target):
 
 
 class Physics:
-    def __init__(self, model, data, device, *, dynamics_model=None):
+    def __init__(self, model, data, device, *, dynamics_model=None, walking=False):
         self.model, self.data = model, data
+        self.walking = walking
+        self.substeps = 10 if walking else 6
         self.gpu = device == "cuda:0"
         if self.gpu:
             import mujoco_warp as mjw
             import warp as wp
             wp.init()
             self.wp = wp
+            self.mjw = mjw
             if dynamics_model is None:
                 dynamics_model, initial = model, data
             else:
@@ -210,33 +227,43 @@ class Physics:
                 mj.mj_forward(dynamics_model, initial)
             with wp.ScopedDevice(device):
                 self.model_gpu = mjw.put_model(dynamics_model)
-                self.data_gpu = mjw.put_data(dynamics_model, initial)
+                # Sole and box contacts can exceed Warp's default 64 constraint rows.
+                self.data_gpu = mjw.put_data(dynamics_model, initial, njmax=256 if walking else None)
                 mjw.step(self.model_gpu, self.data_gpu)
                 wp.synchronize()
                 with wp.ScopedCapture() as capture:
-                    for _ in range(6):
+                    for _ in range(self.substeps):
                         mjw.step(self.model_gpu, self.data_gpu)
                 self.graph = capture.graph
             print(f"Physics: {self.data_gpu.qpos.device}")
         else:
             print("Physics: CPU")
 
+    def reset_episode(self):
+        if self.gpu:
+            with self.wp.ScopedDevice("cuda:0"):
+                self.mjw.reset_data(self.model_gpu, self.data_gpu)
+
     def step(self):
         m, d = self.model, self.data
         robot_size = m.nq - len(COLORS) * 7
-        robot_pose = d.qpos[:robot_size].copy()
+        if not self.walking:
+            robot_pose = d.qpos[:robot_size].copy()
         if self.gpu:
             with self.wp.ScopedDevice("cuda:0"):
                 self.data_gpu.qpos.assign(d.qpos[None, :].astype(np.float32))
                 self.data_gpu.qvel.assign(d.qvel[None, :].astype(np.float32))
+                if self.walking:
+                    self.data_gpu.ctrl.assign(d.ctrl[None, :].astype(np.float32))
                 self.wp.capture_launch(self.graph)
                 d.qpos[:] = self.data_gpu.qpos.numpy()[0]
                 d.qvel[:] = self.data_gpu.qvel.numpy()[0]
-                d.time += 6 * m.opt.timestep
+                d.time += self.substeps * m.opt.timestep
         else:
-            mj.mj_step(m, d, nstep=6)
-        d.qpos[:robot_size] = robot_pose
-        d.qvel[:robot_size] = 0
+            mj.mj_step(m, d, nstep=self.substeps)
+        if not self.walking:
+            d.qpos[:robot_size] = robot_pose
+            d.qvel[:robot_size] = 0
 
 
 def run(model, data, renderer, policy, physics, color, viewer, record=None):

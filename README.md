@@ -2,9 +2,9 @@
 
 ## Automotive assembly hall
 
-The G1 works at a box-transfer bench beside a six-bay vehicle assembly line in a 40 m × 18 m hall. The bays include body shells on carriers, wheel-fit and trim stations, overhead inspection lights, suspended air tools, parts carts and a marked logistics aisle.
+The G1 walks from a pickup bench to a separate dispatch bench beside a six-bay vehicle assembly line in a 40 m × 18 m hall. The bays include body shells on carriers, wheel-fit and trim stations, overhead inspection lights, suspended air tools, parts carts and a marked logistics aisle.
 
-![The Unitree G1 lifting a blue box beside cars on the final assembly line](docs/images/station-view.jpg)
+![The G1 carrying a blue box toward dispatch in the native MuJoCo window with both side panels and live telemetry](docs/images/walking-delivery.jpg)
 
 ![View across the six-bay assembly hall and its line-side parts racks](docs/images/line-overview.jpg)
 
@@ -26,11 +26,13 @@ env -u LIBGL_ALWAYS_SOFTWARE MUJOCO_GL=egl GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAU
   --assets ~/mujoco-demo/mujoco_menagerie/unitree_g1 --episodes 2
 ```
 
-The native MuJoCo window opens at the G1. After physics initialization and RGB calibration, the scripted teacher automatically transfers the blue box, then the brown one. The robot uses its articulated hands, fixed base and assisted grasp. The vehicles and line equipment are static scenery. Preview writes the usual telemetry CSV and requires only the simulation dependencies.
+The native MuJoCo viewer opens with both side panels and the telemetry overlay visible. The camera follows the free-base G1. It starts 1.55 m from pickup, walks to the requested box, grasps it, turns and carries it about 3.6 m to the dispatch bench. It releases the box, then checks that the box settled on the bench. The two episodes alternate blue and brown boxes. The viewer stays open after delivery.
 
-Press **]** to cycle through the station, hall overview, inspection aisle and overhead policy camera. Press **Esc** for free orbit. Changing the viewer angle leaves the policy input on the overhead camera. Close the window to exit.
+**Walking controller.** Unitree's pretrained recurrent G1 velocity policy, `motion.pt`, commands twelve leg joints at 50 Hz. Foot contacts and joint torques move the robot. RGB color localization, waypoint navigation, arm inverse kinematics and the assisted grasp provide the delivery sequence. This preview uses a locomotion policy and a scripted task controller. The CUDA launch selects the GPU for both PyTorch locomotion inference and MuJoCo Warp physics. It uses the PyTorch installation in the existing VLA environment. The small policy is bundled with its [upstream license](policies/unitree_g1/LICENSE). [Original Unitree checkpoint and deployment configuration](https://github.com/unitreerobotics/unitree_rl_gym/tree/276801e46c5d433564f24658bac64f254b7d2d4b/deploy)
 
-For recording or trained SmolVLA inference, add `--scene assembly-line` to the existing `demo.py collect` or `demo.py run` commands below. Use a fresh dataset path for factory recordings. An existing checkpoint may need additional training on factory images. The `workstation` scene is the default when you omit `--scene`.
+Press **]** to cycle through the station, hall overview, inspection aisle and overhead pickup camera. Press **Esc** for free orbit. Close the window to exit. The terminal prints each delivery stage and the XYZ coordinates on successful placement. The normal telemetry CSV is saved under `runs/`.
+
+For fixed-base demonstration recording or trained SmolVLA inference, add `--scene assembly-line` to the existing `demo.py collect` or `demo.py run` commands below. Use a fresh dataset path for factory recordings. An existing checkpoint may need additional training on factory images. The `workstation` scene is the default when you omit `--scene`.
 
 ## Original workstation
 
@@ -40,6 +42,7 @@ For recording or trained SmolVLA inference, add `--scene assembly-line` to the e
 
 | Workflow | Controller | Task and viewer |
 | --- | --- | --- |
+| Assembly hall, `preview` | Unitree G1 recurrent leg policy plus task controller | Walk to pickup, carry and release at dispatch, native GUI with telemetry |
 | MuJoCo workstation, `collect` | Scripted demonstration teacher | Fixed-base G1 transfers boxes, native MuJoCo GUI and live telemetry |
 | MuJoCo workstation, `run` | Fine-tuned SmolVLA | Fixed-base box transfer, native MuJoCo GUI |
 | MuJoCo SONIC rollout | Pretrained pi0.5 plus SONIC | Whole-body walking, live Rerun viewer in the Windows browser |

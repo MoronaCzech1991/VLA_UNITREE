@@ -254,7 +254,8 @@ def main():
         parser.error("--steps and --episodes must be positive.")
     if not (args.assets / "g1_with_hands.xml").is_file():
         parser.error("--assets must point to the unitree_g1 directory containing g1_with_hands.xml.")
-    model = build(args.assets, args.scene)
+    walking = args.mode == "preview" and args.scene == "assembly-line"
+    model = build(args.assets, args.scene, walking=walking)
     data = mj.MjData(model)
     rng = np.random.default_rng(args.seed)
     reset(model, data, rng)
@@ -264,8 +265,8 @@ def main():
     print(f"Telemetry CSV: {path}", flush=True)
     with path.open("w", newline="", encoding="utf-8") as stream:
         assembly = args.scene == "assembly-line"
-        with native_viewer.launch_passive(model, data, show_left_ui=not assembly,
-                                          show_right_ui=not assembly) as window:
+        with native_viewer.launch_passive(model, data, show_left_ui=True,
+                                          show_right_ui=True) as window:
             with window.lock():
                 if assembly:
                     # Free orbit starts at the G1. The named fixed cameras can be
@@ -274,6 +275,10 @@ def main():
                     window.cam.distance = 2.95
                     window.cam.azimuth = 135
                     window.cam.elevation = -12
+                    if walking:
+                        window.cam.type = mj.mjtCamera.mjCAMERA_TRACKING
+                        window.cam.trackbodyid = model.body("pelvis").id
+                        window.cam.distance = 3.35
                 else:
                     window.cam.lookat[:] = [0.02, 0, 0.86]
                     window.cam.distance = 3.1
@@ -284,9 +289,12 @@ def main():
             with mj.Renderer(model, height=240, width=320) as renderer:
                 dynamics = None
                 if assembly and args.device == "cuda:0":
-                    dynamics = build(args.assets, physics_only=True)
-                physics = Physics(model, data, args.device, dynamics_model=dynamics)
+                    dynamics = build(args.assets, physics_only=True, walking=walking)
+                physics = Physics(model, data, args.device, dynamics_model=dynamics, walking=walking)
                 execute = {"preview": preview, "collect": collect, "run": rollout}[args.mode]
+                if walking:
+                    from walking_delivery import deliver
+                    execute = deliver
                 execute(args, model, data, renderer, robot, physics, viewer, rng)
                 viewer.stage = "Finished"
                 print("Close the viewer to exit.", flush=True)
