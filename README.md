@@ -2,7 +2,7 @@
 
 ## Give the simulated G1 a command
 
-Start the native MuJoCo viewer and its **VLA commands** window. Type a request in English or choose an example from the editable command field. Press **Enter** or click **Execute**. The second window shows the RGB image from the camera mounted on the G1 head. Both MuJoCo side panels and the telemetry overlay stay visible. The spectator camera can be moved independently.
+Start the native MuJoCo viewer and its **VLA commands** window. Type a request in English or choose an example from the editable command field. Press **Enter** or click **Execute**. The second window shows the RGB image from the camera mounted on the G1 head. Both MuJoCo side panels and the telemetry overlay stay visible. The spectator camera can be moved independently. [Robot command list](#robot-commands)
 
 ![Command window showing the G1 head camera and two color swatches and an English command to deliver a box](docs/images/g1-vla-console.png)
 
@@ -15,8 +15,8 @@ wsl -d Ubuntu-MuJoCo --cd ~
 In Ubuntu, use the existing Python 3.12 environment. Install the model dependencies once:
 
 ```bash
-cd ~/VLA_UNITREE && git fetch origin && git switch update-robot &&
-git pull --ff-only origin update-robot && source .venv-vla/bin/activate &&
+cd ~/VLA_UNITREE && git fetch origin && git switch main &&
+git pull --ff-only origin main && source .venv-vla/bin/activate &&
 uv pip install 'Pillow>=9' 'py3langid>=0.3,<0.4' 'transformers>=5.22,<5.23' 'safetensors>=0.4.3,<1' 'huggingface-hub>=1.31,<3'
 ```
 
@@ -29,23 +29,29 @@ env -u LIBGL_ALWAYS_SOFTWARE MUJOCO_GL=egl GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAU
   --assets ~/mujoco-demo/mujoco_menagerie/unitree_g1
 ```
 
-Each launch and **Reset scene** places the loose upright wheel at a new clear spot in the aisle. Use **Find the wheel.** to search and wait, **Pick up the wheel.** to search and grasp, or **Mount it on the front axle.** to continue with the wheel already in hand. A green cross shows a wheel detection on the operator’s head-camera display.
+### Robot commands
 
-The same reset gives the boxes two distinguishable random shades and randomizes their bench positions. The buttons under the head camera show the names in English. If a button says **turquoise**, type **“Pick up the turquoise box.”** Click the button to copy its name. You can also use multiword names such as **sky blue** or **mint green**. The camera must see a clear match before the G1 attempts a grasp.
+Type one instruction in English in the **VLA commands** window. For box tasks, replace `blue` with a color shown under the head camera. Click a color button to copy its name. Multiword names such as `sky blue` also work.
 
-After each task the G1 balances, keeps its grip and waits for another instruction. The head camera, physics, telemetry and both viewer panels stay live. Type the next command in the same window and press **Enter**. **Wait** tells the robot to hold position. **Pause** freezes the simulation until you send another command. **Reset scene** starts a fresh episode.
+| Task | Command to type | What the G1 does |
+| --- | --- | --- |
+| Walk to the boxes | `Walk to the pickup bench.` | Walks to the input station and waits. |
+| Walk to the car | `Walk to the white SUV.` | Walks to the wheel-fitting station and waits. |
+| Pick up a box | `Pick up the blue box.` | Lifts the box matching that color and holds it. |
+| Deliver a box | `Deliver the blue box to dispatch.` | Picks it up and places it on the output bench. If already holding it, use `Put it on the output bench.` |
+| Find the wheel | `Find the wheel.` | Searches with the head camera and waits after spotting the loose wheel. A green cross marks the detection in the camera window. |
+| Pick up the wheel | `Pick up the wheel.` | Finds the loose wheel, lifts it with both hands and holds it. |
+| Install the wheel | `Find the wheel and mount it on the car.` | Takes the wheel to the white SUV and fits it to the front axle. If already holding it, use `Mount it on the front axle.` |
+| Deliver a box and install the wheel | `Deliver the blue box, then fit the wheel on the white car.` | Delivers the requested box first, then finds and mounts the wheel. If already holding the box, use `Deliver it then install the wheel.` |
+| Hold position | `Wait here.` or `Stop.` | Stops the current task and balances in place, keeping its grip. Physics continues to run. |
 
-To try a sequence with reproducible colors, add `--box-colors turquoise coral --seed 42` to the launch command. Send each instruction separately after the previous one finishes.
+After a task, the G1 waits for your next instruction in the same scene. To try the combined task with a blue box and a wheel that starts outside the head-camera view, append `--box-colors blue orange --seed 42` to the launch command. [More English phrasings](training/prompts.py)
 
-| Instruction | What to watch |
-| --- | --- |
-| `Walk to the pickup bench.` | The G1 approaches the two boxes. |
-| `Grab the turquoise box.` | It lifts the requested box and holds it while waiting. |
-| `Put it on the output bench.` | It carries the box already in its hand to dispatch. |
-| `Find the wheel.` | The G1 scans with its onboard camera and waits after spotting the loose wheel. |
-| `Pick up the wheel.` | It lifts the floor wheel with both hands. |
-| `Mount it on the front axle.` | It carries that wheel to the white SUV and fits it to the hub. |
-| `Walk to the white SUV.` | It goes to the wheel-fitting station. |
+**Window controls**
+
+- **Execute** or **Enter** sends the instruction in the text field.
+- **Pause** freezes the simulation. Send a new instruction to resume.
+- **Reset scene** starts a fresh episode and moves the wheel to a new floor position. With the default settings, it also randomizes box colors and bench positions.
 
 **Wheel search.** A convolutional network predicts the loose wheel’s image center and confidence. The search policy turns the G1 and can move into the open aisle after an unsuccessful sweep. It confirms detections across frames. The camera calibration and visible tire outline refine the position for the two-handed pickup. The controller reads the G1’s RGB image, odometry and grasp state. The simulator supplies wheel locations and masks for offline training and scoring. Wheel orientation is upright and the mounting station stays fixed.
 
